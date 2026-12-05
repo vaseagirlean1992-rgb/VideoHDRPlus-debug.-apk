@@ -48,19 +48,26 @@ object VideoEffectsFactory {
             )
         }
 
-        val combinedBrightness = (state.brightness + state.lutPreset.brightnessOffset + state.hdrPopGain * 0.08f)
-            .coerceIn(-0.85f, 0.85f)
+        val combinedBrightness = (state.brightness +
+            state.lutPreset.brightnessOffset * 0.6f +
+            (state.hdrPopGain - 0.08f).coerceAtLeast(0f) * 0.03f)
+            .coerceIn(-0.65f, 0.65f)
         if (abs(combinedBrightness) > 0.005f) {
             effects.add(Brightness(combinedBrightness))
         }
 
-        val combinedContrast = (state.contrast + state.lutPreset.contrastOffset + state.hdrPopGain * 0.18f)
-            .coerceIn(-0.85f, 0.85f)
+        // Media3 Contrast(c) applies (1+c)/(1-c), so keep c conservative to prevent highlight clipping
+        val combinedContrast = (state.contrast * 0.55f +
+            state.lutPreset.contrastOffset * 0.55f +
+            (state.hdrPopGain - 0.08f).coerceAtLeast(0f) * 0.06f)
+            .coerceIn(-0.65f, 0.65f)
         if (abs(combinedContrast) > 0.005f) {
             effects.add(Contrast(combinedContrast))
         }
 
-        val combinedSat = (state.saturation + state.lutPreset.saturationOffset + state.hdrPopGain * 14f)
+        val combinedSat = (state.saturation +
+            state.lutPreset.saturationOffset * 0.70f +
+            (state.hdrPopGain - 0.08f).coerceAtLeast(0f) * 4f)
             .coerceIn(-100f, 100f)
         if (abs(combinedSat) > 0.5f || abs(state.hue) > 0.5f) {
             effects.add(
@@ -71,9 +78,9 @@ object VideoEffectsFactory {
             )
         }
 
-        val rScale = (state.lutPreset.redScale + state.hdrPopGain * 0.04f).coerceIn(0.4f, 1.8f)
-        val gScale = (state.lutPreset.greenScale + state.hdrPopGain * 0.02f).coerceIn(0.4f, 1.8f)
-        val bScale = (state.lutPreset.blueScale + state.hdrPopGain * 0.04f).coerceIn(0.4f, 1.8f)
+        val rScale = state.lutPreset.redScale.coerceIn(0.4f, 1.8f)
+        val gScale = state.lutPreset.greenScale.coerceIn(0.4f, 1.8f)
+        val bScale = state.lutPreset.blueScale.coerceIn(0.4f, 1.8f)
         if (abs(rScale - 1f) > 0.005f || abs(gScale - 1f) > 0.005f || abs(bScale - 1f) > 0.005f) {
             effects.add(
                 RgbAdjustment.Builder()

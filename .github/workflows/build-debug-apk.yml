@@ -42,12 +42,15 @@ jobs:
           fi
 
       - name: Prepare debug keystore and environment config
+        id: keystore_info
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
         run: |
           if [ -s debug.keystore.base64 ]; then
             base64 -d debug.keystore.base64 > debug.keystore
+            echo "Restored fixed debug.keystore from debug.keystore.base64"
           elif [ ! -f debug.keystore ]; then
+            echo "Warning: debug.keystore.base64 missing, generating fallback keystore"
             keytool -genkeypair -v \
               -keystore debug.keystore \
               -storepass android \
@@ -58,6 +61,12 @@ jobs:
               -validity 10000 \
               -dname "CN=Android Debug,O=Android,C=US"
           fi
+
+          SIGN_SHA256=$(keytool -list -v -keystore debug.keystore -storepass android | awk '/SHA256:/{print $2; exit}')
+          RUN_NUM="${GITHUB_RUN_NUMBER:-1}"
+          echo "sign_sha256=$SIGN_SHA256" >> "$GITHUB_OUTPUT"
+          echo "version_code=$((100 + RUN_NUM))" >> "$GITHUB_OUTPUT"
+          echo "version_name=1.0.${RUN_NUM}" >> "$GITHUB_OUTPUT"
 
           if [ ! -f .env ]; then
             cp .env.example .env
@@ -124,8 +133,10 @@ jobs:
 
             Descărcare directă APK (`VideoHDRPlus-debug.apk`) generat automat din commit-ul `${{ github.sha }}`.
 
-            - **SHA-256:** `${{ steps.stage_apk.outputs.sha256 }}`
-            - **Aplicație:** Editor Foto & Video 4K HDR10+ (3840×2160p Automat/Manual), Dolby Atmos DSP, Compresie 4+ GB → ≤ 2 GB
+            - **Versiune:** `v${{ steps.keystore_info.outputs.version_name }}` (`versionCode ${{ steps.keystore_info.outputs.version_code }}`)
+            - **Cheie semnare (SHA-256):** `${{ steps.keystore_info.outputs.sign_sha256 }}`
+            - **APK SHA-256:** `${{ steps.stage_apk.outputs.sha256 }}`
+            - **Aplicație:** Editor Foto & Video 4K HDR10+ (3840×2160p Automat/Manual), Dolby Atmos DSP, Compresie 4+ GB → ≤ 2 GB, Curățare Ten & Colorizare B&W
           files: release-artifacts/VideoHDRPlus-debug.apk
           prerelease: false
           make_latest: true

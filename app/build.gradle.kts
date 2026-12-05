@@ -17,8 +17,9 @@ android {
     applicationId = "com.aistudio.videohdrplus.krmxvp"
     minSdk = 24
     targetSdk = 36
-    versionCode = 1
-    versionName = "1.0"
+    val ciRunNumber = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull()
+    versionCode = if (ciRunNumber != null) 100 + ciRunNumber else 2
+    versionName = if (ciRunNumber != null) "1.0.$ciRunNumber" else "1.0.2"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }

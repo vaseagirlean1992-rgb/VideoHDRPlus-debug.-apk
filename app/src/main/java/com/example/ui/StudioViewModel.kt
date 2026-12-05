@@ -137,13 +137,9 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             isMediumHd -> 0.18f
             else -> 0.10f
         }
-        val hdrPop = when {
-            isLowRes -> 0.36f
-            isMediumHd -> 0.26f
-            else -> 0.20f
-        }
-        val contrast = if (isLowRes) 0.08f else 0.03f
-        val saturation = if (isLowRes) 14f else 6f
+        val hdrPop = if (isLowRes) 0.12f else 0.08f
+        val contrast = 0f
+        val saturation = 0f
         val bitrate = if (isLowRes || isMediumHd) 55 else 65
         val targetPreset = if (isLarge4Gb) FileSizeTargetPreset.UNDER_2GB else FileSizeTargetPreset.UNLIMITED
 
@@ -166,7 +162,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             contrast = contrast,
             saturation = saturation,
             hdrPopGain = hdrPop,
-            lutPreset = ColorLutPreset.HDR10_CINEMA,
+            lutPreset = ColorLutPreset.NATURAL,
             resolutionPreset = VideoResolutionPreset.UHD_4K,
             codecPreset = VideoCodecPreset.HEVC_H265,
             hdrExportMode = HdrExportMode.KEEP_HDR

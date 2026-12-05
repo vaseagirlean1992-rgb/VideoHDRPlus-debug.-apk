@@ -79,6 +79,10 @@ class ExampleUnitTest {
         assertEquals(VideoResolutionPreset.UHD_4K, defaultVideo.resolutionPreset)
         assertEquals(3840, VideoResolutionPreset.UHD_4K.targetWidth)
         assertEquals(2160, VideoResolutionPreset.UHD_4K.targetHeight)
+        assertEquals(ColorLutPreset.NATURAL, defaultVideo.lutPreset)
+        assertEquals(0f, defaultVideo.contrast, 0.001f)
+        assertEquals(0f, defaultVideo.saturation, 0.001f)
+        assertTrue(ColorLutPreset.HDR10_CINEMA.saturationOffset <= 10f)
         assertTrue(defaultVideo.detailSharpness > 0f)
 
         val defaultPhoto = PhotoEditState()

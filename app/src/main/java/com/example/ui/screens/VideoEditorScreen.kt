@@ -355,17 +355,22 @@ fun VideoEditorScreen(
                     )
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
                             text = "${formatDurationMs(currentPosMs)} / ${formatDurationMs(totalDurationMs)}",
                             style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1
                         )
+                        Spacer(Modifier.weight(1f))
                         Text(
                             text = "${state.playbackSpeed}x · ${state.resolutionPreset.label}",
                             style = MaterialTheme.typography.labelSmall,
-                            color = DolbyCyan
+                            color = DolbyCyan,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }

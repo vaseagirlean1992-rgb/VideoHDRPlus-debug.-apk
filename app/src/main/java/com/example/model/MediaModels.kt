@@ -63,11 +63,11 @@ enum class ColorLutPreset(
     val blueScale: Float
 ) {
     NATURAL("Natural", 0f, 0f, 0f, 1f, 1f, 1f),
-    HDR10_CINEMA("HDR10+ Cinema", 0.04f, 0.22f, 22f, 1.05f, 1.01f, 0.96f),
-    VIVID_4K("Vivid 4K", 0.06f, 0.16f, 38f, 1.04f, 1.03f, 1.02f),
-    TEAL_ORANGE("Teal & Orange", 0.0f, 0.20f, 18f, 1.12f, 0.99f, 0.90f),
-    GOLDEN_HOUR("Golden Hour", 0.07f, 0.12f, 26f, 1.15f, 1.04f, 0.84f),
-    NOIR_MONO("Noir HDR", 0.02f, 0.34f, -100f, 1f, 1f, 1f)
+    HDR10_CINEMA("HDR10+ Cinema", 0.0f, 0.08f, 6f, 1.01f, 1.00f, 1.01f),
+    VIVID_4K("Vivid 4K", 0.01f, 0.10f, 14f, 1.01f, 1.01f, 1.01f),
+    TEAL_ORANGE("Teal & Orange", 0.0f, 0.10f, 8f, 1.06f, 1.00f, 0.94f),
+    GOLDEN_HOUR("Golden Hour", 0.02f, 0.07f, 10f, 1.07f, 1.02f, 0.92f),
+    NOIR_MONO("Noir HDR", 0.01f, 0.22f, -100f, 1f, 1f, 1f)
 }
 
 enum class AudioSpatialPreset(
@@ -134,8 +134,8 @@ data class VideoEditState(
     val contrast: Float = 0f,
     val saturation: Float = 0f,
     val hue: Float = 0f,
-    val hdrPopGain: Float = 0.25f,
-    val lutPreset: ColorLutPreset = ColorLutPreset.HDR10_CINEMA,
+    val hdrPopGain: Float = 0.08f,
+    val lutPreset: ColorLutPreset = ColorLutPreset.NATURAL,
     val audioPreset: AudioSpatialPreset = AudioSpatialPreset.DOLBY_ATMOS_SURROUND,
     val spatialWidth: Float = 0.85f,
     val bassBoostDb: Float = 4.0f,
