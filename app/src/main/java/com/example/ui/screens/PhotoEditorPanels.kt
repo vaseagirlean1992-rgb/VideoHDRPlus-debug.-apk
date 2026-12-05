@@ -88,7 +88,7 @@ fun PhotoFaceAndRestorePanel(
                     if (faceCleanActive) {
                         it.copy(skinCleanStrength = 0f, skinSmoothStrength = 0f)
                     } else {
-                        it.copy(skinCleanStrength = 0.80f, skinSmoothStrength = 0.25f)
+                        it.copy(skinCleanStrength = 0.85f, skinSmoothStrength = 0.25f)
                     }
                 }
             },

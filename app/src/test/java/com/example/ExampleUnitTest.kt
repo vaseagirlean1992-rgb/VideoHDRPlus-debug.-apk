@@ -3,6 +3,7 @@ package com.example
 import androidx.media3.common.C
 import androidx.media3.common.audio.AudioProcessor
 import com.example.media.PhotoRestorationEngine
+import com.example.media.ProtectedEllipse
 import com.example.media.SpatialMasteringAudioProcessor
 import com.example.media.VideoEffectsFactory
 import com.example.media.VideoSizeOptimizer
@@ -152,5 +153,52 @@ class ExampleUnitTest {
         val cg = (centerC ushr 8) and 0xFF
         val cb = centerC and 0xFF
         assertTrue("Colorized center pixel should gain natural warm chroma ($cr,$cg,$cb)", cr > cb + 8)
+
+        // Fair daylight skin with reddish blemish + default natural photo calibration check
+        val defaultPhoto = PhotoEditState()
+        assertEquals(ColorLutPreset.NATURAL, defaultPhoto.lutPreset)
+        assertEquals(1f, defaultPhoto.contrast, 0.001f)
+        assertEquals(1f, defaultPhoto.saturation, 0.001f)
+
+        val fairSkin = (0xFF shl 24) or (235 shl 16) or (218 shl 8) or 204
+        val redSpot = (0xFF shl 24) or (155 shl 16) or (65 shl 8) or 58
+        val fairPixels = IntArray(w * h) { fairSkin }
+        for (dy in -2..2) {
+            for (dx in -2..2) {
+                fairPixels[(60 + dy) * w + (60 + dx)] = redSpot
+            }
+        }
+        PhotoRestorationEngine.applyAutoFaceClean(fairPixels, w, h, cleanStrength = 0.85f, smoothStrength = 0.25f)
+        val healedFairG = (fairPixels[60 * w + 60] ushr 8) and 0xFF
+        assertTrue("Fair skin red spot should heal cleanly ($healedFairG)", healedFairG > 160)
+
+        // Eye/mouth structure protection: horizontal dark eye + white sclera + ProtectedEllipse must NEVER be painted over
+        val portraitPixels = IntArray(w * h) { fairSkin }
+        val scleraWhite = (0xFF shl 24) or (240 shl 16) or (240 shl 8) or 238
+        val irisBlueDark = (0xFF shl 24) or (45 shl 16) or (68 shl 8) or 92
+        val mouthLip = (0xFF shl 24) or (175 shl 16) or (95 shl 8) or 92
+        // Eye band at y = 40..44, x = 35..55
+        for (y in 40..44) {
+            for (x in 35..55) {
+                portraitPixels[y * w + x] = if (x in 42..48) irisBlueDark else scleraWhite
+            }
+        }
+        // Mouth band at y = 85..89, x = 40..80 (with ProtectedEllipse)
+        for (y in 85..89) {
+            for (x in 40..80) {
+                portraitPixels[y * w + x] = mouthLip
+            }
+        }
+        val mouthZone = ProtectedEllipse(0.5f, 87f / h, 0.25f, 0.08f)
+        PhotoRestorationEngine.applyAutoFaceClean(
+            portraitPixels,
+            w,
+            h,
+            cleanStrength = 1.0f,
+            smoothStrength = 0.5f,
+            protectedZones = listOf(mouthZone)
+        )
+        assertEquals("Eye iris must stay untouched", irisBlueDark, portraitPixels[42 * w + 45])
+        assertEquals("Mouth lip must stay untouched", mouthLip, portraitPixels[87 * w + 60])
     }
 }

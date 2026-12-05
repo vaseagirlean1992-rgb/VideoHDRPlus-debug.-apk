@@ -250,13 +250,8 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             val sourceBmp = preview?.first
             val isMono = sourceBmp?.let { PhotoProcessor.detectMonochromeBitmap(it) } ?: false
 
-            val oldSource = _photoSourceBitmap.value
-            val oldProcessed = _photoPreviewBitmap.value
             _photoSourceBitmap.value = sourceBmp
             _photoPreviewBitmap.value = sourceBmp
-            if (oldProcessed != null && oldProcessed !== oldSource) oldProcessed.recycle()
-            oldSource?.recycle()
-
             _photoHasGainmap.value = preview?.second ?: info.hasUltraHdrGainmap
             val initialState = buildAutoUpscaledPhotoState(
                 info = info,
@@ -278,19 +273,19 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     ): PhotoEditState {
         val maxEdge = maxOf(info.width, info.height)
         val isLowRes = maxEdge in 1..1280
-        val sharpness = if (isLowRes || isMonochrome || forceRestoreBw) 0.55f else 0.30f
-        val hdrBoost = if (isLowRes) 0.40f else 0.28f
+        val sharpness = if (isLowRes || isMonochrome || forceRestoreBw) 0.45f else 0.25f
+        val hdrBoost = 0.05f
         val enableBwRestore = isMonochrome || forceRestoreBw
-        val restoreStrength = if (enableBwRestore) 0.72f else if (isLowRes) 0.30f else 0f
-        val colorizeStrength = if (enableBwRestore) 0.88f else 0f
-        val skinClean = if (forceFaceClean) 0.78f else 0f
-        val skinSmooth = if (forceFaceClean) 0.25f else 0f
+        val restoreStrength = if (enableBwRestore) 0.65f else if (isLowRes) 0.25f else 0f
+        val colorizeStrength = if (enableBwRestore) 0.85f else 0f
+        val skinClean = if (forceFaceClean) 0.85f else 0f
+        val skinSmooth = if (forceFaceClean) 0.22f else 0f
         val resLabel = if (info.width > 0) "${info.width}×${info.height}px" else "Standard"
 
         val summary = when {
             enableBwRestore -> "Automat (Alb-Negru/Veche): Colorizare ${(colorizeStrength * 100).toInt()}% · Restaurare 4K"
             forceFaceClean -> "Automat (Curățare Ten): Eliminare puncte & retuș 4K activ"
-            else -> "Automat: $resLabel → 4K UHD (3840px) · Claritate ${(sharpness * 100).toInt()}%"
+            else -> "Automat: $resLabel → 4K UHD (3840px) · Culori Naturale"
         }
 
         return PhotoEditState(
@@ -307,11 +302,11 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             oldPhotoRestoreStrength = restoreStrength,
             colorizeStrength = colorizeStrength,
             colorizeStyle = ColorizeStyle.NATURAL_PORTRAIT,
-            contrast = if (isLowRes) 1.08f else 1.03f,
-            saturation = if (isLowRes) 1.12f else 1.06f,
+            contrast = 1.0f,
+            saturation = 1.0f,
             hdrGainBoost = hdrBoost,
             sharpness = sharpness,
-            lutPreset = ColorLutPreset.HDR10_CINEMA,
+            lutPreset = ColorLutPreset.NATURAL,
             exportFormat = if (info.hasUltraHdrGainmap) {
                 PhotoExportFormat.ULTRA_HDR_JPEG
             } else {
@@ -522,11 +517,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         photoRenderJob = viewModelScope.launch {
             if (!immediate) delay(60L)
             val rendered = PhotoProcessor.renderRestoredPreviewBitmap(src, state)
-            val prevProcessed = _photoPreviewBitmap.value
             _photoPreviewBitmap.value = rendered
-            if (prevProcessed != null && prevProcessed !== src && prevProcessed !== rendered) {
-                prevProcessed.recycle()
-            }
         }
     }
 
@@ -602,10 +593,6 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     override fun onCleared() {
         super.onCleared()
         photoRenderJob?.cancel()
-        val src = _photoSourceBitmap.value
-        val proc = _photoPreviewBitmap.value
-        if (proc != null && proc !== src) proc.recycle()
-        src?.recycle()
         exportEngine.cancelActiveExport()
     }
 }

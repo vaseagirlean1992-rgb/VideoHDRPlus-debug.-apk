@@ -181,13 +181,13 @@ data class PhotoEditState(
     val saturation: Float = 1f,
     val warmth: Float = 0f,
     val tint: Float = 0f,
-    val hdrGainBoost: Float = 0.30f,
+    val hdrGainBoost: Float = 0.05f,
     val vignette: Float = 0f,
-    val sharpness: Float = 0.35f,
+    val sharpness: Float = 0.28f,
     val rotationDegrees: Int = 0,
     val flipHorizontal: Boolean = false,
     val aspectPreset: VideoAspectPreset = VideoAspectPreset.ORIGINAL,
-    val lutPreset: ColorLutPreset = ColorLutPreset.HDR10_CINEMA,
+    val lutPreset: ColorLutPreset = ColorLutPreset.NATURAL,
     val exportFormat: PhotoExportFormat = PhotoExportFormat.ULTRA_HDR_JPEG,
     val resolutionPreset: PhotoResolutionPreset = PhotoResolutionPreset.UHD_4K_3840
 )
