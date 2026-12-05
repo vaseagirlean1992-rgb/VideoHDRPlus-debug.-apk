@@ -78,6 +78,88 @@ object PhotoProcessor {
         }.getOrNull()
     }
 
+    fun detectMonochromeBitmap(bitmap: Bitmap): Boolean {
+        val w = bitmap.width
+        val h = bitmap.height
+        if (w <= 0 || h <= 0) return false
+        val pixels = IntArray(w * h)
+        bitmap.getPixels(pixels, 0, w, 0, 0, w, h)
+        return PhotoRestorationEngine.isMonochromeOrFaded(pixels, w, h)
+    }
+
+    suspend fun renderRestoredPreviewBitmap(
+        source: Bitmap,
+        state: PhotoEditState,
+        maxPreviewEdge: Int = 1080
+    ): Bitmap = withContext(Dispatchers.Default) {
+        val needsPixelPass = state.oldPhotoRestoreStrength > 0.01f ||
+            state.colorizeStrength > 0.01f ||
+            state.skinCleanStrength > 0.01f ||
+            state.skinSmoothStrength > 0.01f ||
+            state.healSpots.isNotEmpty()
+
+        if (!needsPixelPass) return@withContext source
+
+        val longest = max(source.width, source.height).coerceAtLeast(1)
+        val working = if (longest > maxPreviewEdge) {
+            val scale = maxPreviewEdge.toFloat() / longest.toFloat()
+            Bitmap.createScaledBitmap(
+                source,
+                (source.width * scale).roundToInt().coerceAtLeast(1),
+                (source.height * scale).roundToInt().coerceAtLeast(1),
+                true
+            )
+        } else {
+            source.copy(Bitmap.Config.ARGB_8888, true)
+        }
+
+        val mutable = if (working.isMutable && working.config == Bitmap.Config.ARGB_8888) {
+            working
+        } else {
+            val copy = working.copy(Bitmap.Config.ARGB_8888, true)
+            if (working !== source) working.recycle()
+            copy
+        }
+
+        applyPixelRestorationInPlace(mutable, state)
+        mutable
+    }
+
+    private fun applyPixelRestorationInPlace(bitmap: Bitmap, state: PhotoEditState) {
+        val w = bitmap.width
+        val h = bitmap.height
+        if (w < 4 || h < 4) return
+        val pixels = IntArray(w * h)
+        bitmap.getPixels(pixels, 0, w, 0, 0, w, h)
+
+        if (state.oldPhotoRestoreStrength > 0.01f) {
+            PhotoRestorationEngine.applyOldPhotoRestore(pixels, w, h, state.oldPhotoRestoreStrength)
+        }
+        if (state.colorizeStrength > 0.01f) {
+            PhotoRestorationEngine.applyColorizeBw(
+                pixels = pixels,
+                width = w,
+                height = h,
+                strength = state.colorizeStrength,
+                style = state.colorizeStyle
+            )
+        }
+        if (state.skinCleanStrength > 0.01f || state.skinSmoothStrength > 0.01f) {
+            PhotoRestorationEngine.applyAutoFaceClean(
+                pixels = pixels,
+                width = w,
+                height = h,
+                cleanStrength = state.skinCleanStrength,
+                smoothStrength = state.skinSmoothStrength
+            )
+        }
+        if (state.healSpots.isNotEmpty()) {
+            PhotoRestorationEngine.applyManualSpotHeals(pixels, w, h, state.healSpots)
+        }
+
+        bitmap.setPixels(pixels, 0, w, 0, 0, w, h)
+    }
+
     fun buildColorMatrix(state: PhotoEditState): ColorMatrix {
         val matrix = ColorMatrix()
 
@@ -139,7 +221,26 @@ object PhotoProcessor {
             working.gainmap
         } else null
 
-        onProgress(40, "Aplicare transformări 4K & profil culoare...")
+        val hasRestoration = state.oldPhotoRestoreStrength > 0.01f ||
+            state.colorizeStrength > 0.01f ||
+            state.skinCleanStrength > 0.01f ||
+            state.skinSmoothStrength > 0.01f ||
+            state.healSpots.isNotEmpty()
+
+        if (hasRestoration) {
+            onProgress(28, "Curățare ten, restaurare & colorizare...")
+            val mutable = if (working.isMutable && working.config == Bitmap.Config.ARGB_8888) {
+                working
+            } else {
+                val copy = working.copy(Bitmap.Config.ARGB_8888, true)
+                working.recycle()
+                copy
+            }
+            applyPixelRestorationInPlace(mutable, state)
+            working = mutable
+        }
+
+        onProgress(45, "Aplicare transformări 4K & profil culoare...")
 
         // Rotate & flip
         if (state.rotationDegrees != 0 || state.flipHorizontal) {

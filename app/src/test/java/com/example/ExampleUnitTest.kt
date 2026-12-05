@@ -2,12 +2,15 @@ package com.example
 
 import androidx.media3.common.C
 import androidx.media3.common.audio.AudioProcessor
+import com.example.media.PhotoRestorationEngine
 import com.example.media.SpatialMasteringAudioProcessor
 import com.example.media.VideoEffectsFactory
 import com.example.media.VideoSizeOptimizer
 import com.example.model.AudioSpatialPreset
 import com.example.model.ColorLutPreset
+import com.example.model.ColorizeStyle
 import com.example.model.FileSizeTargetPreset
+import com.example.model.HealSpot
 import com.example.model.PhotoEditState
 import com.example.model.PhotoResolutionPreset
 import com.example.model.UpscaleMode
@@ -104,5 +107,50 @@ class ExampleUnitTest {
         assertTrue("Estimated output ($estimatedBytes) must be <= 2 GB", estimatedBytes <= 2_000_000_000L)
         assertTrue(VideoSizeOptimizer.computeSavingsPercent(largeMovieState) >= 50)
         assertTrue(VideoSizeOptimizer.computePerceptualQualityScore(largeMovieState) >= 90)
+    }
+
+    @Test
+    fun photoRestorationEngine_cleansSkinSpotsAndColorizesBwPhoto() {
+        val w = 120
+        val h = 120
+        val skinColor = (0xFF shl 24) or (218 shl 16) or (165 shl 8) or 132
+        val darkSpot = (0xFF shl 24) or (75 shl 16) or (40 shl 8) or 30
+        val skinPixels = IntArray(w * h) { skinColor }
+
+        // Place dark spot at center (60, 60) and manual spot at (30, 30)
+        for (dy in -1..1) {
+            for (dx in -1..1) {
+                skinPixels[(60 + dy) * w + (60 + dx)] = darkSpot
+                skinPixels[(30 + dy) * w + (30 + dx)] = darkSpot
+            }
+        }
+
+        PhotoRestorationEngine.applyAutoFaceClean(skinPixels, w, h, cleanStrength = 0.9f, smoothStrength = 0.2f)
+        val healedAutoR = (skinPixels[60 * w + 60] ushr 16) and 0xFF
+        assertTrue("Auto face clean should brighten dark spot toward skin tone ($healedAutoR)", healedAutoR > 160)
+
+        PhotoRestorationEngine.applyManualSpotHeals(skinPixels, w, h, listOf(HealSpot(0.25f, 0.25f, 0.04f)))
+        val healedManualR = (skinPixels[30 * w + 30] ushr 16) and 0xFF
+        assertTrue("Manual spot heal should restore skin tone ($healedManualR)", healedManualR > 180)
+
+        // Monochrome faded vintage buffer with white dust speck
+        val bwPixels = IntArray(w * h) { idx ->
+            val y = idx / w
+            val gray = 85 + (y * 70) / h
+            (0xFF shl 24) or (gray shl 16) or (gray shl 8) or gray
+        }
+        bwPixels[40 * w + 40] = 0xFFFFFFFF.toInt()
+        assertTrue(PhotoRestorationEngine.isMonochromeOrFaded(bwPixels, w, h))
+
+        PhotoRestorationEngine.applyOldPhotoRestore(bwPixels, w, h, strength = 0.85f)
+        val despeckledLuma = (bwPixels[40 * w + 40] ushr 16) and 0xFF
+        assertTrue("Dust speck should be suppressed ($despeckledLuma)", despeckledLuma < 170)
+
+        PhotoRestorationEngine.applyColorizeBw(bwPixels, w, h, strength = 0.9f, style = ColorizeStyle.NATURAL_PORTRAIT)
+        val centerC = bwPixels[60 * w + 60]
+        val cr = (centerC ushr 16) and 0xFF
+        val cg = (centerC ushr 8) and 0xFF
+        val cb = centerC and 0xFF
+        assertTrue("Colorized center pixel should gain natural warm chroma ($cr,$cg,$cb)", cr > cb + 8)
     }
 }

@@ -19,31 +19,26 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.RotateRight
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Compare
 import androidx.compose.material.icons.rounded.FileDownload
-import androidx.compose.material.icons.rounded.Flip
 import androidx.compose.material.icons.rounded.FolderOpen
-import androidx.compose.material.icons.rounded.HdrOn
-import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.RestartAlt
+import androidx.compose.material.icons.rounded.TouchApp
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.ScrollableTabRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
-import androidx.compose.material3.TabRow
 import androidx.compose.material3.TabRowDefaults
 import androidx.compose.material3.TabRowDefaults.tabIndicatorOffset
 import androidx.compose.material3.Text
@@ -63,21 +58,19 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.media.PhotoProcessor
 import com.example.model.ColorLutPreset
 import com.example.model.InspectedMediaInfo
 import com.example.model.PhotoEditState
-import com.example.model.PhotoExportFormat
-import com.example.model.PhotoResolutionPreset
 import com.example.model.UpscaleMode
-import com.example.model.VideoAspectPreset
-import com.example.ui.components.ProSliderControl
 import com.example.ui.components.SelectablePill
 import com.example.ui.components.TelemetryBadge
 import com.example.ui.theme.DolbyCyan
@@ -87,12 +80,12 @@ import com.example.ui.theme.ObsidianBg
 import com.example.ui.theme.StudioBorder
 import com.example.ui.theme.StudioSurface
 import com.example.ui.theme.StudioSurfaceHigh
-import kotlin.math.roundToInt
 
 @Composable
 fun PhotoEditorScreen(
     state: PhotoEditState,
     info: InspectedMediaInfo?,
+    originalPreviewBitmap: Bitmap?,
     previewBitmap: Bitmap?,
     hasGainmap: Boolean,
     onPickPhotoGallery: () -> Unit,
@@ -100,6 +93,9 @@ fun PhotoEditorScreen(
     onLaunchDemoPhoto: () -> Unit,
     onSetUpscaleMode: (UpscaleMode) -> Unit,
     onUpdateState: ((PhotoEditState) -> PhotoEditState) -> Unit,
+    onAddHealSpot: (Float, Float) -> Unit,
+    onUndoHealSpot: () -> Unit,
+    onClearHealSpots: () -> Unit,
     onApplyLut: (ColorLutPreset) -> Unit,
     onReset: () -> Unit,
     onExport: () -> Unit,
@@ -117,9 +113,16 @@ fun PhotoEditorScreen(
 
     var selectedTab by remember { mutableIntStateOf(0) }
     var showOriginal by remember { mutableStateOf(false) }
+    var imageBoxSize by remember { mutableStateOf(IntSize.Zero) }
 
     val colorMatrix = remember(state) {
         ColorMatrix(PhotoProcessor.buildColorMatrix(state).array)
+    }
+
+    val displayedBitmap = if (showOriginal) {
+        originalPreviewBitmap ?: previewBitmap
+    } else {
+        previewBitmap
     }
 
     Box(
@@ -150,8 +153,14 @@ fun PhotoEditorScreen(
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         TelemetryBadge(
-                            label = if (hasGainmap) "ULTRA HDR GAINMAP" else "HDR GRADE",
-                            accentColor = if (hasGainmap) EmeraldOk else HdrAmber
+                            label = if (state.isMonochromeSource) {
+                                "ALB-NEGRU → COLOR"
+                            } else if (hasGainmap) {
+                                "ULTRA HDR GAINMAP"
+                            } else {
+                                "HDR GRADE"
+                            },
+                            accentColor = if (state.isMonochromeSource) HdrAmber else if (hasGainmap) EmeraldOk else HdrAmber
                         )
                         if (info != null && info.width > 0) {
                             TelemetryBadge(
@@ -190,47 +199,98 @@ fun PhotoEditorScreen(
                 }
             }
 
-            // Live Photo Preview Canvas with Hold-to-Compare
-            val frameRatio = state.aspectPreset.ratio ?: (previewBitmap.width.toFloat() / previewBitmap.height.coerceAtLeast(1).toFloat())
+            // Live Photo Preview Canvas with Tap-to-Heal or Hold-to-Compare
+            val frameRatio = state.aspectPreset.ratio ?: (displayedBitmap.width.toFloat() / displayedBitmap.height.coerceAtLeast(1).toFloat())
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp)
-                    .height(290.dp)
+                    .height(310.dp)
                     .clip(RoundedCornerShape(18.dp))
                     .background(ObsidianBg)
-                    .pointerInput(Unit) {
-                        detectTapGestures(
-                            onPress = {
-                                showOriginal = true
-                                tryAwaitRelease()
-                                showOriginal = false
-                            }
-                        )
-                    }
                     .testTag("photo_preview_canvas"),
                 contentAlignment = Alignment.Center
             ) {
                 Image(
-                    bitmap = previewBitmap.asImageBitmap(),
+                    bitmap = displayedBitmap.asImageBitmap(),
                     contentDescription = stringResource(R.string.cd_photo_preview),
                     contentScale = ContentScale.Crop,
                     colorFilter = if (showOriginal) null else ColorFilter.colorMatrix(colorMatrix),
                     modifier = Modifier
                         .aspectRatio(frameRatio.coerceIn(0.45f, 2.3f))
                         .clip(RoundedCornerShape(10.dp))
+                        .onSizeChanged { imageBoxSize = it }
+                        .pointerInput(state.spotHealMode, state.rotationDegrees, state.flipHorizontal) {
+                            if (state.spotHealMode) {
+                                detectTapGestures(
+                                    onTap = { offset ->
+                                        val w = imageBoxSize.width.toFloat().coerceAtLeast(1f)
+                                        val h = imageBoxSize.height.toFloat().coerceAtLeast(1f)
+                                        var u = (offset.x / w).coerceIn(0f, 1f)
+                                        var v = (offset.y / h).coerceIn(0f, 1f)
+                                        if (state.flipHorizontal) u = 1f - u
+                                        val (nx, ny) = when ((state.rotationDegrees % 360 + 360) % 360) {
+                                            90 -> v to (1f - u)
+                                            180 -> (1f - u) to (1f - v)
+                                            270 -> (1f - v) to u
+                                            else -> u to v
+                                        }
+                                        onAddHealSpot(nx, ny)
+                                    }
+                                )
+                            } else {
+                                detectTapGestures(
+                                    onPress = {
+                                        showOriginal = true
+                                        tryAwaitRelease()
+                                        showOriginal = false
+                                    }
+                                )
+                            }
+                        }
                         .graphicsLayer {
                             rotationZ = state.rotationDegrees.toFloat()
                             scaleX = if (state.flipHorizontal) -1f else 1f
                         }
                 )
 
+                if (state.spotHealMode) {
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = EmeraldOk.copy(alpha = 0.88f),
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .padding(10.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Icon(
+                                Icons.Rounded.TouchApp,
+                                contentDescription = null,
+                                tint = ObsidianBg,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Text(
+                                text = "Atinge punctele de șters",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = ObsidianBg,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                }
+
                 Surface(
+                    onClick = { showOriginal = !showOriginal },
                     shape = RoundedCornerShape(8.dp),
-                    color = ObsidianBg.copy(alpha = 0.72f),
+                    color = ObsidianBg.copy(alpha = 0.78f),
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
                         .padding(10.dp)
+                        .testTag("photo_compare_chip")
                 ) {
                     Row(
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
@@ -244,7 +304,7 @@ fun PhotoEditorScreen(
                             modifier = Modifier.size(14.dp)
                         )
                         Text(
-                            text = if (showOriginal) "ORIGINAL" else stringResource(R.string.hold_to_compare),
+                            text = if (showOriginal) "ORIGINAL" else if (state.spotHealMode) "Vezi Original" else stringResource(R.string.hold_to_compare),
                             style = MaterialTheme.typography.labelSmall,
                             color = if (showOriginal) HdrAmber else MaterialTheme.colorScheme.onSurface
                         )
@@ -323,7 +383,7 @@ fun PhotoEditorScreen(
                             text = if (state.upscaleMode == UpscaleMode.AUTO) {
                                 state.autoUpscaleSummary
                             } else {
-                                "Mod Manual activ: controlezi claritatea 4K (${(state.sharpness * 100).toInt()}%), expunerea și formatul."
+                                "Mod Manual activ: controlezi retușul tenului, colorizarea B&W, claritatea 4K și expunerea."
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -332,11 +392,12 @@ fun PhotoEditorScreen(
                 }
             }
 
-            val tabs = listOf("Lumină HDR", "Culoare & LUT", "Geometrie", "Export 4K")
-            TabRow(
+            val tabs = listOf("Ten & B&W", "Lumină HDR", "Culoare & LUT", "Geometrie", "Export 4K")
+            ScrollableTabRow(
                 selectedTabIndex = selectedTab,
                 containerColor = StudioSurface,
                 contentColor = DolbyCyan,
+                edgePadding = 12.dp,
                 indicator = { tabPositions ->
                     TabRowDefaults.SecondaryIndicator(
                         modifier = Modifier.tabIndicatorOffset(tabPositions[selectedTab]),
@@ -369,232 +430,19 @@ fun PhotoEditorScreen(
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 when (selectedTab) {
-                    0 -> PhotoLightHdrPanel(state, onUpdateState)
-                    1 -> PhotoColorLutPanel(state, onUpdateState, onApplyLut)
-                    2 -> PhotoGeometryPanel(state, onUpdateState)
+                    0 -> PhotoFaceAndRestorePanel(
+                        state = state,
+                        onUpdateState = onUpdateState,
+                        onUndoSpot = onUndoHealSpot,
+                        onClearSpots = onClearHealSpots
+                    )
+                    1 -> PhotoLightHdrPanel(state, onUpdateState)
+                    2 -> PhotoColorLutPanel(state, onUpdateState, onApplyLut)
+                    3 -> PhotoGeometryPanel(state, onUpdateState)
                     else -> PhotoExportConfigPanel(state, onUpdateState, onExport)
                 }
             }
         }
-    }
-}
-
-@Composable
-private fun PhotoLightHdrPanel(
-    state: PhotoEditState,
-    onUpdateState: ((PhotoEditState) -> PhotoEditState) -> Unit
-) {
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        Icon(Icons.Rounded.HdrOn, contentDescription = null, tint = HdrAmber)
-        Text("Dinamică Ultra HDR & Lumină", style = MaterialTheme.typography.titleMedium)
-    }
-
-    ProSliderControl(
-        label = "Claritate & Detalii 4K (Unsharp)",
-        valueText = "${(state.sharpness * 100).roundToInt()}%",
-        value = state.sharpness,
-        valueRange = 0f..1f,
-        onValueChange = { v -> onUpdateState { it.copy(upscaleMode = UpscaleMode.MANUAL, sharpness = v) } },
-        accentColor = EmeraldOk,
-        testTag = "photo_slider_sharpness"
-    )
-    ProSliderControl(
-        label = "Ultra HDR Gainmap Boost",
-        valueText = "${(state.hdrGainBoost * 100).roundToInt()}%",
-        value = state.hdrGainBoost,
-        valueRange = 0f..1f,
-        onValueChange = { v -> onUpdateState { it.copy(upscaleMode = UpscaleMode.MANUAL, hdrGainBoost = v) } },
-        accentColor = HdrAmber,
-        testTag = "photo_slider_hdr_gain"
-    )
-    ProSliderControl(
-        label = "Expunere",
-        valueText = "${(state.exposure * 100).roundToInt()}%",
-        value = state.exposure,
-        valueRange = -1f..1f,
-        onValueChange = { v -> onUpdateState { it.copy(upscaleMode = UpscaleMode.MANUAL, exposure = v) } },
-        accentColor = DolbyCyan,
-        testTag = "photo_slider_exposure"
-    )
-    ProSliderControl(
-        label = "Contrast",
-        valueText = "${(state.contrast * 100).roundToInt()}%",
-        value = state.contrast,
-        valueRange = 0.5f..1.8f,
-        onValueChange = { v -> onUpdateState { it.copy(upscaleMode = UpscaleMode.MANUAL, contrast = v) } },
-        accentColor = DolbyCyan,
-        testTag = "photo_slider_contrast"
-    )
-    ProSliderControl(
-        label = "Vinietare Cinema",
-        valueText = "${(state.vignette * 100).roundToInt()}%",
-        value = state.vignette,
-        valueRange = 0f..1f,
-        onValueChange = { v -> onUpdateState { it.copy(upscaleMode = UpscaleMode.MANUAL, vignette = v) } },
-        accentColor = HdrAmber,
-        testTag = "photo_slider_vignette"
-    )
-}
-
-@Composable
-private fun PhotoColorLutPanel(
-    state: PhotoEditState,
-    onUpdateState: ((PhotoEditState) -> PhotoEditState) -> Unit,
-    onApplyLut: (ColorLutPreset) -> Unit
-) {
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        Icon(Icons.Rounded.Palette, contentDescription = null, tint = DolbyCyan)
-        Text("Stiluri & Balans de Alb", style = MaterialTheme.typography.titleMedium)
-    }
-
-    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        items(ColorLutPreset.entries) { preset ->
-            SelectablePill(
-                label = preset.label,
-                selected = state.lutPreset == preset,
-                onClick = { onApplyLut(preset) },
-                accentColor = DolbyCyan,
-                testTag = "photo_lut_${preset.name}"
-            )
-        }
-    }
-
-    ProSliderControl(
-        label = "Saturație",
-        valueText = "${(state.saturation * 100).roundToInt()}%",
-        value = state.saturation,
-        valueRange = 0f..2f,
-        onValueChange = { v -> onUpdateState { it.copy(saturation = v) } },
-        accentColor = DolbyCyan,
-        testTag = "photo_slider_saturation"
-    )
-    ProSliderControl(
-        label = "Temperatură (Cald / Rece)",
-        valueText = "${(state.warmth * 100).roundToInt()}",
-        value = state.warmth,
-        valueRange = -1f..1f,
-        onValueChange = { v -> onUpdateState { it.copy(warmth = v) } },
-        accentColor = HdrAmber,
-        testTag = "photo_slider_warmth"
-    )
-    ProSliderControl(
-        label = "Tintă (Verde / Magenta)",
-        valueText = "${(state.tint * 100).roundToInt()}",
-        value = state.tint,
-        valueRange = -1f..1f,
-        onValueChange = { v -> onUpdateState { it.copy(tint = v) } },
-        accentColor = DolbyCyan,
-        testTag = "photo_slider_tint"
-    )
-}
-
-@Composable
-private fun PhotoGeometryPanel(
-    state: PhotoEditState,
-    onUpdateState: ((PhotoEditState) -> PhotoEditState) -> Unit
-) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(10.dp)
-    ) {
-        OutlinedButton(
-            onClick = {
-                onUpdateState { it.copy(rotationDegrees = (it.rotationDegrees + 90) % 360) }
-            },
-            shape = RoundedCornerShape(14.dp),
-            modifier = Modifier
-                .weight(1f)
-                .height(48.dp)
-                .testTag("photo_rotate_button")
-        ) {
-            Icon(Icons.AutoMirrored.Rounded.RotateRight, contentDescription = stringResource(R.string.cd_rotate))
-            Spacer(Modifier.width(6.dp))
-            Text("Rotește (${state.rotationDegrees}°)")
-        }
-        OutlinedButton(
-            onClick = {
-                onUpdateState { it.copy(flipHorizontal = !it.flipHorizontal) }
-            },
-            shape = RoundedCornerShape(14.dp),
-            modifier = Modifier
-                .weight(1f)
-                .height(48.dp)
-                .testTag("photo_flip_button")
-        ) {
-            Icon(Icons.Rounded.Flip, contentDescription = stringResource(R.string.cd_flip))
-            Spacer(Modifier.width(6.dp))
-            Text(if (state.flipHorizontal) "Oglindit" else "Oglindește")
-        }
-    }
-
-    Text("Decupare Cadru (Aspect Crop)", style = MaterialTheme.typography.titleSmall)
-    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        items(VideoAspectPreset.entries) { ratio ->
-            SelectablePill(
-                label = ratio.label,
-                selected = state.aspectPreset == ratio,
-                onClick = { onUpdateState { it.copy(aspectPreset = ratio) } },
-                accentColor = DolbyCyan,
-                testTag = "photo_aspect_${ratio.name}"
-            )
-        }
-    }
-}
-
-@Composable
-private fun PhotoExportConfigPanel(
-    state: PhotoEditState,
-    onUpdateState: ((PhotoEditState) -> PhotoEditState) -> Unit,
-    onExport: () -> Unit
-) {
-    Text("Format Export (Toate Formatele)", style = MaterialTheme.typography.titleSmall)
-    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        items(PhotoExportFormat.entries) { fmt ->
-            SelectablePill(
-                label = fmt.label,
-                selected = state.exportFormat == fmt,
-                onClick = { onUpdateState { it.copy(exportFormat = fmt) } },
-                accentColor = DolbyCyan,
-                testTag = "photo_export_fmt_${fmt.name}"
-            )
-        }
-    }
-
-    Text("Rezoluție Export", style = MaterialTheme.typography.titleSmall)
-    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        items(PhotoResolutionPreset.entries) { res ->
-            SelectablePill(
-                label = res.label,
-                selected = state.resolutionPreset == res,
-                onClick = { onUpdateState { it.copy(resolutionPreset = res) } },
-                accentColor = HdrAmber,
-                testTag = "photo_export_res_${res.name}"
-            )
-        }
-    }
-
-    Spacer(Modifier.height(4.dp))
-    Button(
-        onClick = onExport,
-        colors = ButtonDefaults.buttonColors(containerColor = DolbyCyan, contentColor = ObsidianBg),
-        shape = RoundedCornerShape(16.dp),
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(54.dp)
-            .testTag("photo_main_export_button")
-    ) {
-        Icon(Icons.Rounded.FileDownload, contentDescription = null)
-        Spacer(Modifier.width(8.dp))
-        Text(
-            text = "Salvează ${state.resolutionPreset.label} (${state.exportFormat.extension.uppercase()})",
-            fontWeight = FontWeight.Bold
-        )
     }
 }
 

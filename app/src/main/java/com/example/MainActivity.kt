@@ -119,6 +119,7 @@ fun VideoHdrPlusApp(
     val videoInfo by viewModel.videoInfo.collectAsStateWithLifecycle()
     val photoState by viewModel.photoState.collectAsStateWithLifecycle()
     val photoInfo by viewModel.photoInfo.collectAsStateWithLifecycle()
+    val photoSourceBitmap by viewModel.photoSourceBitmap.collectAsStateWithLifecycle()
     val photoBitmap by viewModel.photoPreviewBitmap.collectAsStateWithLifecycle()
     val photoHasGainmap by viewModel.photoHasGainmap.collectAsStateWithLifecycle()
     val inspectedInfo by viewModel.inspectedInfo.collectAsStateWithLifecycle()
@@ -313,6 +314,14 @@ fun VideoHdrPlusApp(
                             onPickPhotoGallery = {
                                 photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
                             },
+                            onFaceCleanPhoto = {
+                                viewModel.armFaceCleanOnNextPhoto()
+                                photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                            },
+                            onRestoreBwPhoto = {
+                                viewModel.armRestoreBwOnNextPhoto()
+                                photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                            },
                             onPickAnyFormat = {
                                 inspectorOpener.launch(arrayOf("video/*", "image/*", "audio/*"))
                             },
@@ -373,6 +382,7 @@ fun VideoHdrPlusApp(
                         PhotoEditorScreen(
                             state = photoState,
                             info = photoInfo,
+                            originalPreviewBitmap = photoSourceBitmap,
                             previewBitmap = photoBitmap,
                             hasGainmap = photoHasGainmap,
                             onPickPhotoGallery = {
@@ -386,6 +396,9 @@ fun VideoHdrPlusApp(
                             },
                             onSetUpscaleMode = viewModel::setPhotoUpscaleMode,
                             onUpdateState = viewModel::updatePhotoState,
+                            onAddHealSpot = viewModel::addPhotoHealSpot,
+                            onUndoHealSpot = viewModel::undoPhotoHealSpot,
+                            onClearHealSpots = viewModel::clearPhotoHealSpots,
                             onApplyLut = viewModel::applyPhotoLut,
                             onReset = viewModel::resetPhotoEdits,
                             onExport = viewModel::exportPhoto

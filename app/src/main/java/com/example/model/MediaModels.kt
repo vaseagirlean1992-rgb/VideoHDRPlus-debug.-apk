@@ -148,13 +148,34 @@ data class VideoEditState(
     val hdrExportMode: HdrExportMode = HdrExportMode.KEEP_HDR
 )
 
+enum class ColorizeStyle(val label: String) {
+    NATURAL_PORTRAIT("Portret Natural"),
+    VINTAGE_WARM("Film Vintage Cald"),
+    CINEMA_P3("Cinema 4K HDR")
+}
+
+data class HealSpot(
+    val normX: Float,
+    val normY: Float,
+    val radiusNorm: Float = 0.032f
+)
+
 data class PhotoEditState(
     val sourceUri: Uri? = null,
     val sourceName: String = "",
     val sourceWidth: Int = 0,
     val sourceHeight: Int = 0,
+    val isMonochromeSource: Boolean = false,
     val upscaleMode: UpscaleMode = UpscaleMode.AUTO,
     val autoUpscaleSummary: String = "",
+    val skinCleanStrength: Float = 0f,
+    val skinSmoothStrength: Float = 0f,
+    val spotHealMode: Boolean = false,
+    val spotHealBrushRadius: Float = 0.032f,
+    val healSpots: List<HealSpot> = emptyList(),
+    val oldPhotoRestoreStrength: Float = 0f,
+    val colorizeStrength: Float = 0f,
+    val colorizeStyle: ColorizeStyle = ColorizeStyle.NATURAL_PORTRAIT,
     val exposure: Float = 0f,
     val contrast: Float = 1f,
     val saturation: Float = 1f,

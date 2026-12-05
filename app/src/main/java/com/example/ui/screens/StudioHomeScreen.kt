@@ -25,8 +25,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.AutoFixHigh
 import androidx.compose.material.icons.rounded.Compress
 import androidx.compose.material.icons.rounded.DeleteSweep
+import androidx.compose.material.icons.rounded.FaceRetouchingNatural
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.HdrOn
@@ -85,6 +87,8 @@ fun StudioHomeScreen(
     onPickVideoGallery: () -> Unit,
     onCompress4GbTo2Gb: () -> Unit,
     onPickPhotoGallery: () -> Unit,
+    onFaceCleanPhoto: () -> Unit,
+    onRestoreBwPhoto: () -> Unit,
     onPickAnyFormat: () -> Unit,
     onLaunchDemoVideo: () -> Unit,
     onLaunchDemo480pVideo: () -> Unit,
@@ -140,6 +144,29 @@ fun StudioHomeScreen(
                         onClick = onCompress4GbTo2Gb,
                         modifier = Modifier.fillMaxWidth()
                     )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        StudioToolTile(
+                            title = "Curățare Ten",
+                            subtitle = "Șterge puncte & pete",
+                            icon = Icons.Rounded.FaceRetouchingNatural,
+                            accent = EmeraldOk,
+                            testTag = "home_face_clean_tile",
+                            onClick = onFaceCleanPhoto,
+                            modifier = Modifier.weight(1f)
+                        )
+                        StudioToolTile(
+                            title = "Poză Veche → Color",
+                            subtitle = "Colorizare B&W & 4K",
+                            icon = Icons.Rounded.AutoFixHigh,
+                            accent = HdrAmber,
+                            testTag = "home_restore_bw_tile",
+                            onClick = onRestoreBwPhoto,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(10.dp)

@@ -15,10 +15,12 @@ import com.example.media.VideoExportEngine
 import com.example.media.VideoSizeOptimizer
 import com.example.model.AudioSpatialPreset
 import com.example.model.ColorLutPreset
+import com.example.model.ColorizeStyle
 import com.example.model.DeviceCapabilities
 import com.example.model.ExportUiState
 import com.example.model.FileSizeTargetPreset
 import com.example.model.HdrExportMode
+import com.example.model.HealSpot
 import com.example.model.InspectedMediaInfo
 import com.example.model.MediaKind
 import com.example.model.PhotoEditState
@@ -32,6 +34,8 @@ import com.example.model.VideoEditState
 import com.example.model.VideoResolutionPreset
 import com.example.ui.components.formatFileSize
 import java.util.UUID
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -67,11 +71,16 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     private val _photoInfo = MutableStateFlow<InspectedMediaInfo?>(null)
     val photoInfo: StateFlow<InspectedMediaInfo?> = _photoInfo.asStateFlow()
 
+    private val _photoSourceBitmap = MutableStateFlow<Bitmap?>(null)
+    val photoSourceBitmap: StateFlow<Bitmap?> = _photoSourceBitmap.asStateFlow()
+
     private val _photoPreviewBitmap = MutableStateFlow<Bitmap?>(null)
     val photoPreviewBitmap: StateFlow<Bitmap?> = _photoPreviewBitmap.asStateFlow()
 
     private val _photoHasGainmap = MutableStateFlow(false)
     val photoHasGainmap: StateFlow<Boolean> = _photoHasGainmap.asStateFlow()
+
+    private var photoRenderJob: Job? = null
 
     private val _inspectedInfo = MutableStateFlow<InspectedMediaInfo?>(null)
     val inspectedInfo: StateFlow<InspectedMediaInfo?> = _inspectedInfo.asStateFlow()
@@ -216,33 +225,88 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         _videoState.update { it.copy(audioOverlayUri = null, audioOverlayName = null) }
     }
 
+    private var pendingAutoFaceCleanOnNextPhoto = false
+    private var pendingAutoRestoreBwOnNextPhoto = false
+
+    fun armFaceCleanOnNextPhoto() {
+        pendingAutoFaceCleanOnNextPhoto = true
+    }
+
+    fun armRestoreBwOnNextPhoto() {
+        pendingAutoRestoreBwOnNextPhoto = true
+    }
+
     fun loadPhoto(uri: Uri) {
+        val forceFaceClean = pendingAutoFaceCleanOnNextPhoto
+        val forceRestoreBw = pendingAutoRestoreBwOnNextPhoto
+        pendingAutoFaceCleanOnNextPhoto = false
+        pendingAutoRestoreBwOnNextPhoto = false
+
         viewModelScope.launch {
             _isBusy.value = true
             val info = MediaInspector.inspectUri(appContext, uri)
             _photoInfo.value = info
             val preview = PhotoProcessor.loadPreviewBitmap(appContext, uri)
-            _photoPreviewBitmap.value?.recycle()
-            _photoPreviewBitmap.value = preview?.first
+            val sourceBmp = preview?.first
+            val isMono = sourceBmp?.let { PhotoProcessor.detectMonochromeBitmap(it) } ?: false
+
+            val oldSource = _photoSourceBitmap.value
+            val oldProcessed = _photoPreviewBitmap.value
+            _photoSourceBitmap.value = sourceBmp
+            _photoPreviewBitmap.value = sourceBmp
+            if (oldProcessed != null && oldProcessed !== oldSource) oldProcessed.recycle()
+            oldSource?.recycle()
+
             _photoHasGainmap.value = preview?.second ?: info.hasUltraHdrGainmap
-            _photoState.value = buildAutoUpscaledPhotoState(info)
+            val initialState = buildAutoUpscaledPhotoState(
+                info = info,
+                isMonochrome = isMono,
+                forceFaceClean = forceFaceClean,
+                forceRestoreBw = forceRestoreBw
+            )
+            _photoState.value = initialState
+            schedulePhotoPixelPreviewRender(initialState, immediate = true)
             _isBusy.value = false
         }
     }
 
-    private fun buildAutoUpscaledPhotoState(info: InspectedMediaInfo): PhotoEditState {
+    private fun buildAutoUpscaledPhotoState(
+        info: InspectedMediaInfo,
+        isMonochrome: Boolean = false,
+        forceFaceClean: Boolean = false,
+        forceRestoreBw: Boolean = false
+    ): PhotoEditState {
         val maxEdge = maxOf(info.width, info.height)
         val isLowRes = maxEdge in 1..1280
-        val sharpness = if (isLowRes) 0.55f else 0.30f
+        val sharpness = if (isLowRes || isMonochrome || forceRestoreBw) 0.55f else 0.30f
         val hdrBoost = if (isLowRes) 0.40f else 0.28f
+        val enableBwRestore = isMonochrome || forceRestoreBw
+        val restoreStrength = if (enableBwRestore) 0.72f else if (isLowRes) 0.30f else 0f
+        val colorizeStrength = if (enableBwRestore) 0.88f else 0f
+        val skinClean = if (forceFaceClean) 0.78f else 0f
+        val skinSmooth = if (forceFaceClean) 0.25f else 0f
         val resLabel = if (info.width > 0) "${info.width}×${info.height}px" else "Standard"
+
+        val summary = when {
+            enableBwRestore -> "Automat (Alb-Negru/Veche): Colorizare ${(colorizeStrength * 100).toInt()}% · Restaurare 4K"
+            forceFaceClean -> "Automat (Curățare Ten): Eliminare puncte & retuș 4K activ"
+            else -> "Automat: $resLabel → 4K UHD (3840px) · Claritate ${(sharpness * 100).toInt()}%"
+        }
+
         return PhotoEditState(
             sourceUri = info.uri,
             sourceName = info.displayName,
             sourceWidth = info.width,
             sourceHeight = info.height,
+            isMonochromeSource = isMonochrome,
             upscaleMode = UpscaleMode.AUTO,
-            autoUpscaleSummary = "Automat: $resLabel → 4K UHD (3840px) · Claritate ${(sharpness * 100).toInt()}%",
+            autoUpscaleSummary = summary,
+            skinCleanStrength = skinClean,
+            skinSmoothStrength = skinSmooth,
+            spotHealMode = forceFaceClean,
+            oldPhotoRestoreStrength = restoreStrength,
+            colorizeStrength = colorizeStrength,
+            colorizeStyle = ColorizeStyle.NATURAL_PORTRAIT,
             contrast = if (isLowRes) 1.08f else 1.03f,
             saturation = if (isLowRes) 1.12f else 1.06f,
             hdrGainBoost = hdrBoost,
@@ -260,7 +324,13 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     fun setPhotoUpscaleMode(mode: UpscaleMode) {
         val info = _photoInfo.value
         if (mode == UpscaleMode.AUTO && info != null) {
-            _photoState.value = buildAutoUpscaledPhotoState(info)
+            val current = _photoState.value
+            val auto = buildAutoUpscaledPhotoState(
+                info = info,
+                isMonochrome = current.isMonochromeSource
+            )
+            _photoState.value = auto
+            schedulePhotoPixelPreviewRender(auto, immediate = true)
         } else {
             _photoState.update { it.copy(upscaleMode = mode) }
         }
@@ -402,7 +472,62 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun updatePhotoState(transform: (PhotoEditState) -> PhotoEditState) {
-        _photoState.update(transform)
+        var pixelPassChanged = false
+        var updatedState: PhotoEditState? = null
+        _photoState.update { prev ->
+            val next = transform(prev)
+            pixelPassChanged = hasPixelPassChanged(prev, next)
+            updatedState = next
+            next
+        }
+        if (pixelPassChanged) {
+            updatedState?.let { schedulePhotoPixelPreviewRender(it, immediate = false) }
+        }
+    }
+
+    fun addPhotoHealSpot(normX: Float, normY: Float) {
+        updatePhotoState { current ->
+            val nextSpots = current.healSpots + HealSpot(
+                normX = normX.coerceIn(0f, 1f),
+                normY = normY.coerceIn(0f, 1f),
+                radiusNorm = current.spotHealBrushRadius
+            )
+            current.copy(healSpots = nextSpots)
+        }
+    }
+
+    fun undoPhotoHealSpot() {
+        updatePhotoState { current ->
+            if (current.healSpots.isEmpty()) current
+            else current.copy(healSpots = current.healSpots.dropLast(1))
+        }
+    }
+
+    fun clearPhotoHealSpots() {
+        updatePhotoState { current -> current.copy(healSpots = emptyList()) }
+    }
+
+    private fun hasPixelPassChanged(prev: PhotoEditState, next: PhotoEditState): Boolean {
+        return prev.skinCleanStrength != next.skinCleanStrength ||
+            prev.skinSmoothStrength != next.skinSmoothStrength ||
+            prev.healSpots != next.healSpots ||
+            prev.oldPhotoRestoreStrength != next.oldPhotoRestoreStrength ||
+            prev.colorizeStrength != next.colorizeStrength ||
+            prev.colorizeStyle != next.colorizeStyle
+    }
+
+    private fun schedulePhotoPixelPreviewRender(state: PhotoEditState, immediate: Boolean) {
+        val src = _photoSourceBitmap.value ?: return
+        photoRenderJob?.cancel()
+        photoRenderJob = viewModelScope.launch {
+            if (!immediate) delay(60L)
+            val rendered = PhotoProcessor.renderRestoredPreviewBitmap(src, state)
+            val prevProcessed = _photoPreviewBitmap.value
+            _photoPreviewBitmap.value = rendered
+            if (prevProcessed != null && prevProcessed !== src && prevProcessed !== rendered) {
+                prevProcessed.recycle()
+            }
+        }
     }
 
     fun applyPhotoLut(lut: ColorLutPreset) {
@@ -412,13 +537,20 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     fun resetPhotoEdits() {
         val info = _photoInfo.value
         if (info != null) {
-            _photoState.value = buildAutoUpscaledPhotoState(info)
+            val resetState = buildAutoUpscaledPhotoState(
+                info = info,
+                isMonochrome = _photoState.value.isMonochromeSource
+            )
+            _photoState.value = resetState
+            schedulePhotoPixelPreviewRender(resetState, immediate = true)
         } else {
             val current = _photoState.value
-            _photoState.value = PhotoEditState(
+            val resetState = PhotoEditState(
                 sourceUri = current.sourceUri,
                 sourceName = current.sourceName
             )
+            _photoState.value = resetState
+            schedulePhotoPixelPreviewRender(resetState, immediate = true)
         }
     }
 
@@ -469,7 +601,11 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
     override fun onCleared() {
         super.onCleared()
-        _photoPreviewBitmap.value?.recycle()
+        photoRenderJob?.cancel()
+        val src = _photoSourceBitmap.value
+        val proc = _photoPreviewBitmap.value
+        if (proc != null && proc !== src) proc.recycle()
+        src?.recycle()
         exportEngine.cancelActiveExport()
     }
 }
