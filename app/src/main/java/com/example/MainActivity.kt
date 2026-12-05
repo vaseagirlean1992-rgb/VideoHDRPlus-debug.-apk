@@ -353,6 +353,7 @@ fun VideoHdrPlusApp(
                             state = videoState,
                             info = videoInfo,
                             audioProcessor = viewModel.liveAudioProcessor,
+                            isExporting = exportState is com.example.model.ExportUiState.Processing,
                             onPickVideoGallery = {
                                 videoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly))
                             },

@@ -46,12 +46,24 @@ class SpatialMasteringAudioProcessor : BaseAudioProcessor() {
     private val delayRight = FloatArray(delaySize)
     private var delayIndex = 0
 
+    // Pre-allocated scratch frame buffer & cached filter constants (0 allocations inside queueInput)
+    private val workSamples = FloatArray(8)
+    private var cachedSampleRate = 48000f
+    private var cachedLowAlpha = 0.015f
+    private var cachedHighAlpha = 0.69f
+
     override fun onConfigure(inputAudioFormat: AudioFormat): AudioFormat {
         if (inputAudioFormat.encoding != C.ENCODING_PCM_16BIT &&
             inputAudioFormat.encoding != C.ENCODING_PCM_FLOAT
         ) {
             return AudioFormat.NOT_SET
         }
+        val sr = inputAudioFormat.sampleRate.coerceAtLeast(8000).toFloat()
+        cachedSampleRate = sr
+        cachedLowAlpha = (1f - kotlin.math.exp((-2.0 * PI * 115.0 / sr).toFloat()))
+        val rcHigh = 1f / (2f * PI.toFloat() * 3400f)
+        val dt = 1f / sr
+        cachedHighAlpha = rcHigh / (rcHigh + dt)
         return inputAudioFormat
     }
 
@@ -72,13 +84,8 @@ class SpatialMasteringAudioProcessor : BaseAudioProcessor() {
         }
 
         val channels = inputAudioFormat.channelCount.coerceIn(1, 8)
-        val sampleRate = inputAudioFormat.sampleRate.coerceAtLeast(8000).toFloat()
-
-        // Filter coefficients
-        val lowAlpha = (1f - kotlin.math.exp((-2.0 * PI * 115.0 / sampleRate).toFloat()))
-        val rcHigh = 1f / (2f * PI.toFloat() * 3400f)
-        val dt = 1f / sampleRate
-        val highAlpha = rcHigh / (rcHigh + dt)
+        val lowAlpha = cachedLowAlpha
+        val highAlpha = cachedHighAlpha
 
         val bassLinearGain = dbToLinear(bassBoostDb) - 1f
         val clarityLinearGain = dbToLinear(clarityDb) - 1f
@@ -86,11 +93,10 @@ class SpatialMasteringAudioProcessor : BaseAudioProcessor() {
 
         if (inputAudioFormat.encoding == C.ENCODING_PCM_16BIT) {
             val frameCount = remaining / (2 * channels)
-            val frameSamples = FloatArray(channels)
             for (f in 0 until frameCount) {
                 for (c in 0 until channels) {
                     val sample = inputBuffer.short.toFloat() / 32768f
-                    frameSamples[c] = processChannelFilter(
+                    workSamples[c] = processChannelFilter(
                         channel = c,
                         sample = sample,
                         lowAlpha = lowAlpha,
@@ -99,20 +105,19 @@ class SpatialMasteringAudioProcessor : BaseAudioProcessor() {
                         clarityLinearGain = clarityLinearGain
                     )
                 }
-                applySpatialStage(frameSamples, channels, spatialWidth)
+                applySpatialStage(workSamples, channels, spatialWidth)
                 for (c in 0 until channels) {
-                    val boosted = softLimit(frameSamples[c] * masterGain)
+                    val boosted = softLimit(workSamples[c] * masterGain)
                     val pcm16 = (boosted * 32767f).toInt().coerceIn(-32768, 32767).toShort()
                     outBuffer.putShort(pcm16)
                 }
             }
         } else {
             val frameCount = remaining / (4 * channels)
-            val frameSamples = FloatArray(channels)
             for (f in 0 until frameCount) {
                 for (c in 0 until channels) {
                     val sample = inputBuffer.float
-                    frameSamples[c] = processChannelFilter(
+                    workSamples[c] = processChannelFilter(
                         channel = c,
                         sample = sample,
                         lowAlpha = lowAlpha,
@@ -121,9 +126,9 @@ class SpatialMasteringAudioProcessor : BaseAudioProcessor() {
                         clarityLinearGain = clarityLinearGain
                     )
                 }
-                applySpatialStage(frameSamples, channels, spatialWidth)
+                applySpatialStage(workSamples, channels, spatialWidth)
                 for (c in 0 until channels) {
-                    val boosted = softLimit(frameSamples[c] * masterGain)
+                    val boosted = softLimit(workSamples[c] * masterGain)
                     outBuffer.putFloat(boosted)
                 }
             }

@@ -164,6 +164,29 @@ fun VideoExportConfigPanel(
         )
     }
 
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text("Mod Export Rapid (Hardware 2×–4× Viteză)", style = MaterialTheme.typography.titleSmall)
+            Text(
+                text = "Recomandat pentru filme lungi (1h+): folosește scalare hardware directă fără filtrul shader 5-tap",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        Switch(
+            checked = state.fastTurboExport,
+            onCheckedChange = { checked ->
+                onUpdateState { it.copy(fastTurboExport = checked) }
+            },
+            colors = SwitchDefaults.colors(checkedThumbColor = ObsidianBg, checkedTrackColor = HdrAmber),
+            modifier = Modifier.testTag("export_fast_turbo_switch")
+        )
+    }
+
     Surface(
         shape = RoundedCornerShape(14.dp),
         color = StudioSurfaceHigh,
@@ -194,7 +217,7 @@ fun VideoExportConfigPanel(
                     "Bitrate calculat: %.1f Mbps · Codec %s · %s",
                     effectiveMbps,
                     state.codecPreset.shortTag,
-                    if (state.highEfficiencyVbr) "VBR 2s GOP" else "CBR"
+                    if (state.highEfficiencyVbr) "VBR 3s GOP" else "CBR"
                 ),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -219,9 +242,10 @@ fun VideoExportConfigPanel(
         }
     }
 
-    Text("Plafon Bitrate Video 4K", style = MaterialTheme.typography.titleSmall)
+    Text("Plafon Bitrate Video (HEVC / 4K)", style = MaterialTheme.typography.titleSmall)
+    val bitrateChoices = (listOf(state.targetBitrateMbps, 6, 10, 16, 24)).distinct().sorted()
     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        items(listOf(35, 55, 80)) { mbps ->
+        items(bitrateChoices) { mbps ->
             SelectablePill(
                 label = "$mbps Mbps",
                 selected = state.targetBitrateMbps == mbps,

@@ -256,11 +256,24 @@ fun ExportStatusDialog(
                                 color = HdrAmber,
                                 trackColor = StudioSurfaceHighest
                             )
-                            Text(
-                                text = "${state.progressPercent}%",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = HdrAmber
-                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "${state.progressPercent}%",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = HdrAmber
+                                )
+                                if (state.etaLabel.isNotBlank()) {
+                                    Text(
+                                        text = state.etaLabel,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = DolbyCyan
+                                    )
+                                }
+                            }
                         }
                     },
                     confirmButton = {

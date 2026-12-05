@@ -38,11 +38,80 @@ object VideoSizeOptimizer {
         FileSizeTargetPreset.CUSTOM -> state.customMaxSizeMb.coerceIn(100, 8_000) * 1_000_000L
     }
 
-    fun nominalBitrateBps(state: VideoEditState): Int = when (state.resolutionPreset) {
-        VideoResolutionPreset.UHD_4K -> state.targetBitrateMbps.coerceIn(12, 90) * 1_000_000
-        VideoResolutionPreset.FHD_1080 -> 20_000_000
-        VideoResolutionPreset.HD_720 -> 10_000_000
-        VideoResolutionPreset.ORIGINAL -> 30_000_000
+    fun computeSmartTargetBitrateMbps(
+        sourceFileSizeBytes: Long,
+        durationMs: Long,
+        sourceWidth: Int,
+        sourceHeight: Int,
+        frameRate: Float,
+        sourceVideoCodec: String,
+        resolutionPreset: VideoResolutionPreset,
+        codecPreset: VideoCodecPreset
+    ): Int {
+        val codecFactor = when (codecPreset) {
+            VideoCodecPreset.AV1 -> 0.56
+            VideoCodecPreset.HEVC_H265 -> {
+                if (sourceVideoCodec.contains("HEVC", ignoreCase = true) ||
+                    sourceVideoCodec.contains("265", ignoreCase = true) ||
+                    sourceVideoCodec.contains("AV1", ignoreCase = true)
+                ) 0.90 else 0.68
+            }
+            VideoCodecPreset.AVC_H264 -> 1.08
+        }
+
+        if (sourceFileSizeBytes <= 0L || durationMs <= 0L) {
+            val fallback = when (resolutionPreset) {
+                VideoResolutionPreset.UHD_4K -> 14.0
+                VideoResolutionPreset.ORIGINAL -> 12.0
+                VideoResolutionPreset.FHD_1080 -> 8.0
+                VideoResolutionPreset.HD_720 -> 4.0
+            }
+            return (fallback * if (codecPreset == VideoCodecPreset.AVC_H264) 1.35 else 1.0)
+                .roundToInt()
+                .coerceIn(3, 30)
+        }
+
+        val durationSec = (durationMs.toDouble() / 1000.0).coerceAtLeast(1.0)
+        val sourceTotalMbps = (sourceFileSizeBytes.toDouble() * 8.0) / durationSec / 1_000_000.0
+        val sourceVideoMbps = (sourceTotalMbps - 0.192).coerceAtLeast(0.8)
+
+        val srcPixels = (sourceWidth.toDouble() * sourceHeight.toDouble())
+            .takeIf { it > 0.0 } ?: (1920.0 * 1080.0)
+        val dstPixels = when (resolutionPreset) {
+            VideoResolutionPreset.UHD_4K -> 3840.0 * 2160.0
+            VideoResolutionPreset.FHD_1080 -> 1920.0 * 1080.0
+            VideoResolutionPreset.HD_720 -> 1280.0 * 720.0
+            VideoResolutionPreset.ORIGINAL -> srcPixels
+        }
+        val pixelRatio = (dstPixels / srcPixels).coerceIn(0.4, 4.0)
+        val detailMultiplier = kotlin.math.sqrt(pixelRatio)
+        val fpsFactor = if (frameRate >= 45f) 1.15 else 1.0
+
+        val idealMbps = sourceVideoMbps * detailMultiplier * codecFactor * fpsFactor * 1.15
+        val minAllowed = when (resolutionPreset) {
+            VideoResolutionPreset.UHD_4K -> 6
+            VideoResolutionPreset.ORIGINAL -> 4
+            VideoResolutionPreset.FHD_1080 -> 3
+            VideoResolutionPreset.HD_720 -> 2
+        }
+        val maxAllowed = when (resolutionPreset) {
+            VideoResolutionPreset.UHD_4K -> 28
+            VideoResolutionPreset.ORIGINAL -> 24
+            VideoResolutionPreset.FHD_1080 -> 14
+            VideoResolutionPreset.HD_720 -> 8
+        }
+        return idealMbps.roundToInt().coerceIn(minAllowed, maxAllowed)
+    }
+
+    fun nominalBitrateBps(state: VideoEditState): Int {
+        val userMbps = state.targetBitrateMbps.coerceIn(3, 80)
+        val effectiveMbps = when (state.resolutionPreset) {
+            VideoResolutionPreset.UHD_4K -> userMbps.toDouble()
+            VideoResolutionPreset.ORIGINAL -> (userMbps * 0.85).coerceAtLeast(3.0)
+            VideoResolutionPreset.FHD_1080 -> (userMbps * 0.65).coerceAtLeast(2.5)
+            VideoResolutionPreset.HD_720 -> (userMbps * 0.40).coerceAtLeast(1.8)
+        }
+        return (effectiveMbps * 1_000_000.0).roundToInt()
     }
 
     fun computeEffectiveVideoBitrateBps(state: VideoEditState): Int {
@@ -89,10 +158,10 @@ object VideoSizeOptimizer {
         }
         val vbrBoost = if (state.highEfficiencyVbr) 1.12 else 1.0
         val targetReferenceMbps = when (state.resolutionPreset) {
-            VideoResolutionPreset.UHD_4K -> 32.0
-            VideoResolutionPreset.FHD_1080 -> 14.0
-            VideoResolutionPreset.HD_720 -> 7.0
-            VideoResolutionPreset.ORIGINAL -> 22.0
+            VideoResolutionPreset.UHD_4K -> 26.0
+            VideoResolutionPreset.FHD_1080 -> 12.0
+            VideoResolutionPreset.HD_720 -> 6.0
+            VideoResolutionPreset.ORIGINAL -> 20.0
         }
         val effectiveEquivalent = videoMbps * codecGain * vbrBoost
         val ratio = (effectiveEquivalent / targetReferenceMbps).coerceIn(0.25, 1.5)

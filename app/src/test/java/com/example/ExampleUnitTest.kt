@@ -115,6 +115,40 @@ class ExampleUnitTest {
     }
 
     @Test
+    fun sizeOptimizer_keepsCompactClipSizeProportionalInsteadOfBloating() {
+        val smartMbps = VideoSizeOptimizer.computeSmartTargetBitrateMbps(
+            sourceFileSizeBytes = 96_800_000L,
+            durationMs = 210_000L,
+            sourceWidth = 1920,
+            sourceHeight = 1012,
+            frameRate = 50f,
+            sourceVideoCodec = "AVC (H.264)",
+            resolutionPreset = VideoResolutionPreset.UHD_4K,
+            codecPreset = VideoCodecPreset.HEVC_H265
+        )
+        assertTrue("Smart bitrate ($smartMbps Mbps) must stay compact (<= 10 Mbps)", smartMbps in 6..10)
+
+        val clipState = VideoEditState(
+            sourceFileSizeBytes = 96_800_000L,
+            durationMs = 210_000L,
+            trimStartMs = 0L,
+            trimEndMs = 210_000L,
+            sourceWidth = 1920,
+            sourceHeight = 1012,
+            targetBitrateMbps = smartMbps,
+            resolutionPreset = VideoResolutionPreset.UHD_4K,
+            codecPreset = VideoCodecPreset.HEVC_H265,
+            fileSizeTargetPreset = FileSizeTargetPreset.UNLIMITED,
+            highEfficiencyVbr = true
+        )
+        val estBytes = VideoSizeOptimizer.estimateOutputSizeBytes(clipState)
+        assertTrue(
+            "3.5-min 96.8 MB clip exported to 4K HEVC must stay under 260 MB (got $estBytes)",
+            estBytes <= 260_000_000L
+        )
+    }
+
+    @Test
     fun photoRestorationEngine_cleansSkinSpotsAndColorizesBwPhoto() {
         val w = 120
         val h = 120

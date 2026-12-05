@@ -140,7 +140,17 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         val hdrPop = if (isLowRes) 0.12f else 0.08f
         val contrast = 0f
         val saturation = 0f
-        val bitrate = if (isLowRes || isMediumHd) 55 else 65
+        val bitrate = VideoSizeOptimizer.computeSmartTargetBitrateMbps(
+            sourceFileSizeBytes = info.fileSizeBytes,
+            durationMs = info.durationMs,
+            sourceWidth = info.width,
+            sourceHeight = info.height,
+            frameRate = info.frameRate,
+            sourceVideoCodec = info.videoCodec,
+            resolutionPreset = VideoResolutionPreset.UHD_4K,
+            codecPreset = VideoCodecPreset.HEVC_H265
+        )
+        val isLongMovie = info.durationMs >= 600_000L
         val targetPreset = if (isLarge4Gb) FileSizeTargetPreset.UNDER_2GB else FileSizeTargetPreset.UNLIMITED
 
         val baseState = VideoEditState(
@@ -153,6 +163,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             detailSharpness = sharpness,
             denoiseDeblock = denoise,
             targetBitrateMbps = bitrate,
+            fastTurboExport = isLongMovie,
             fileSizeTargetPreset = targetPreset,
             customMaxSizeMb = 1920,
             highEfficiencyVbr = true,
@@ -169,13 +180,13 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         )
 
         val resLabel = if (info.width > 0 && info.height > 0) "${info.width}×${info.height}p" else "SD"
+        val estSize = formatFileSize(VideoSizeOptimizer.estimateOutputSizeBytes(baseState))
         val summary = if (isLarge4Gb) {
             val srcSize = if (info.fileSizeBytes > 0L) formatFileSize(info.fileSizeBytes) else "4+ GB"
-            val estSize = formatFileSize(VideoSizeOptimizer.estimateOutputSizeBytes(baseState))
             val qScore = VideoSizeOptimizer.computePerceptualQualityScore(baseState)
             "Automat ($srcSize → ~$estSize): 4K UHD HEVC VBR · Calitate vizuală ~$qScore% · Atmos"
         } else {
-            "Automat: $resLabel → 3840×2160p HDR10+ · Claritate ${(sharpness * 100).toInt()}% · Deblock ${(denoise * 100).toInt()}% · Atmos"
+            "Automat: $resLabel → 3840×2160p HEVC · Smart ${bitrate} Mbps (~$estSize) · Atmos"
         }
 
         return baseState.copy(autoUpscaleSummary = summary)
@@ -425,9 +436,9 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         val current = _videoState.value
         if (current.sourceUri == null) return
         viewModelScope.launch {
-            _exportState.value = ExportUiState.Processing(0, "Pregătire export 4K HDR...")
-            val result = exportEngine.exportVideo(current) { pct, stage ->
-                _exportState.value = ExportUiState.Processing(pct, stage)
+            _exportState.value = ExportUiState.Processing(0, "Pregătire export 4K HDR...", "")
+            val result = exportEngine.exportVideo(current) { pct, stage, eta ->
+                _exportState.value = ExportUiState.Processing(pct, stage, eta)
             }
             result.onSuccess { output ->
                 val sizeLabel = if (output.fileSizeBytes > 0L) " · ${formatFileSize(output.fileSizeBytes)}" else ""

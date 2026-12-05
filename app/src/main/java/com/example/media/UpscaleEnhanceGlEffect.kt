@@ -10,28 +10,49 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.effect.BaseGlShaderProgram
 import androidx.media3.effect.GlEffect
 import androidx.media3.effect.GlShaderProgram
+import kotlin.math.abs
 
 /**
- * Custom OpenGL ES GPU shader for upscaling low-resolution (e.g., 480p / 360p) video to 3840x2160p.
- * Performs edge-aware adaptive detail sharpening (CAS-style unsharp mask) and gentle block-noise
- * smoothing while preserving 16-bit HDR color pipelines.
+ * Single-pass GPU GLSL shader that fuses:
+ * 1) Contrast-adaptive 4K detail sharpening & deblock/denoise (optional)
+ * 2) Brightness, contrast, saturation, and RGB white balance
+ * Collapsing 5 Media3 shader passes into 1 single pass cuts mobile GPU export overhead dramatically.
  */
 @UnstableApi
 class UpscaleEnhanceGlEffect(
     private val sharpness: Float,
-    private val denoiseDeblock: Float
+    private val denoiseDeblock: Float,
+    private val brightness: Float = 0f,
+    private val contrast: Float = 0f,
+    private val saturationOffset: Float = 0f,
+    private val redScale: Float = 1f,
+    private val greenScale: Float = 1f,
+    private val blueScale: Float = 1f
 ) : GlEffect {
 
     override fun toGlShaderProgram(context: Context, useHdr: Boolean): GlShaderProgram {
         return UpscaleEnhanceShaderProgram(
             useHdr = useHdr,
             sharpness = sharpness.coerceIn(0f, 1f),
-            denoiseDeblock = denoiseDeblock.coerceIn(0f, 1f)
+            denoiseDeblock = denoiseDeblock.coerceIn(0f, 1f),
+            brightness = brightness.coerceIn(-0.65f, 0.65f),
+            contrast = contrast.coerceIn(-0.65f, 0.65f),
+            saturationFactor = (1f + saturationOffset / 100f).coerceIn(0f, 2f),
+            redScale = redScale.coerceIn(0.4f, 1.8f),
+            greenScale = greenScale.coerceIn(0.4f, 1.8f),
+            blueScale = blueScale.coerceIn(0.4f, 1.8f)
         )
     }
 
     override fun isNoOp(inputWidth: Int, inputHeight: Int): Boolean {
-        return sharpness <= 0.01f && denoiseDeblock <= 0.01f
+        return sharpness <= 0.01f &&
+            denoiseDeblock <= 0.01f &&
+            abs(brightness) <= 0.005f &&
+            abs(contrast) <= 0.005f &&
+            abs(saturationOffset) <= 0.5f &&
+            abs(redScale - 1f) <= 0.005f &&
+            abs(greenScale - 1f) <= 0.005f &&
+            abs(blueScale - 1f) <= 0.005f
     }
 }
 
@@ -39,12 +60,21 @@ class UpscaleEnhanceGlEffect(
 private class UpscaleEnhanceShaderProgram(
     useHdr: Boolean,
     private val sharpness: Float,
-    private val denoiseDeblock: Float
+    private val denoiseDeblock: Float,
+    private val brightness: Float,
+    private val contrast: Float,
+    private val saturationFactor: Float,
+    private val redScale: Float,
+    private val greenScale: Float,
+    private val blueScale: Float
 ) : BaseGlShaderProgram(useHdr, /* texturePoolCapacity= */ 1) {
 
     private var glProgram: GlProgram? = null
     private var texWidth: Int = 1
     private var texHeight: Int = 1
+
+    private val enableDetail: Float = if (sharpness > 0.01f || denoiseDeblock > 0.01f) 1f else 0f
+    private val contrastFactor: Float = ((1f + contrast) / (1f - contrast).coerceAtLeast(0.25f)).coerceIn(0.35f, 2.5f)
 
     init {
         try {
@@ -75,8 +105,13 @@ private class UpscaleEnhanceShaderProgram(
                 "uTexelSize",
                 floatArrayOf(1f / texWidth.toFloat(), 1f / texHeight.toFloat())
             )
+            program.setFloatUniform("uEnableDetail", enableDetail)
             program.setFloatUniform("uSharpness", sharpness * 1.15f)
             program.setFloatUniform("uDenoise", denoiseDeblock * 0.65f)
+            program.setFloatUniform("uBrightness", brightness)
+            program.setFloatUniform("uContrastFactor", contrastFactor)
+            program.setFloatUniform("uSaturation", saturationFactor)
+            program.setFloatsUniform("uRgbScale", floatArrayOf(redScale, greenScale, blueScale))
             program.bindAttributesAndUniforms()
             GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
         } catch (e: GlUtil.GlException) {
@@ -106,34 +141,46 @@ private class UpscaleEnhanceShaderProgram(
 
         private const val FRAGMENT_SHADER = """
             #version 100
-            precision highp float;
+            precision mediump float;
             uniform sampler2D uTexSampler;
             uniform vec2 uTexelSize;
+            uniform float uEnableDetail;
             uniform float uSharpness;
             uniform float uDenoise;
-            varying vec2 vTexSamplingCoord;
+            uniform float uBrightness;
+            uniform float uContrastFactor;
+            uniform float uSaturation;
+            uniform vec3 uRgbScale;
+            varying highp vec2 vTexSamplingCoord;
 
             void main() {
                 vec4 center = texture2D(uTexSampler, vTexSamplingCoord);
-                vec3 n = texture2D(uTexSampler, vTexSamplingCoord + vec2(0.0, uTexelSize.y)).rgb;
-                vec3 s = texture2D(uTexSampler, vTexSamplingCoord - vec2(0.0, uTexelSize.y)).rgb;
-                vec3 e = texture2D(uTexSampler, vTexSamplingCoord + vec2(uTexelSize.x, 0.0)).rgb;
-                vec3 w = texture2D(uTexSampler, vTexSamplingCoord - vec2(uTexelSize.x, 0.0)).rgb;
+                vec3 rgb = center.rgb;
 
-                vec3 blur = (n + s + e + w + center.rgb * 2.0) / 6.0;
-                vec3 diff = abs(center.rgb - blur);
-                float edgeMask = clamp(dot(diff, vec3(0.299, 0.587, 0.114)) * 6.0, 0.0, 1.0);
+                if (uEnableDetail > 0.5) {
+                    vec3 n = texture2D(uTexSampler, vTexSamplingCoord + vec2(0.0, uTexelSize.y)).rgb;
+                    vec3 s = texture2D(uTexSampler, vTexSamplingCoord - vec2(0.0, uTexelSize.y)).rgb;
+                    vec3 e = texture2D(uTexSampler, vTexSamplingCoord + vec2(uTexelSize.x, 0.0)).rgb;
+                    vec3 w = texture2D(uTexSampler, vTexSamplingCoord - vec2(uTexelSize.x, 0.0)).rgb;
 
-                // Smooth compression blocks on flat regions while preserving crisp edges
-                vec3 denoised = mix(center.rgb, blur, uDenoise * (1.0 - edgeMask));
+                    vec3 blur = (n + s + e + w + rgb * 2.0) / 6.0;
+                    vec3 diff = abs(rgb - blur);
+                    float edgeMask = clamp(dot(diff, vec3(0.299, 0.587, 0.114)) * 6.0, 0.0, 1.0);
+                    vec3 denoised = mix(rgb, blur, uDenoise * (1.0 - edgeMask));
 
-                // Contrast-adaptive detail sharpening for 480p -> 3840x2160p clarity
-                vec3 localMin = min(center.rgb, min(min(n, s), min(e, w)));
-                vec3 localMax = max(center.rgb, max(max(n, s), max(e, w)));
-                vec3 detail = denoised - blur;
-                vec3 sharpened = clamp(denoised + detail * uSharpness, localMin - 0.04, localMax + 0.04);
+                    vec3 localMin = min(rgb, min(min(n, s), min(e, w)));
+                    vec3 localMax = max(rgb, max(max(n, s), max(e, w)));
+                    vec3 detail = denoised - blur;
+                    rgb = clamp(denoised + detail * uSharpness, localMin - 0.04, localMax + 0.04);
+                }
 
-                gl_FragColor = vec4(max(sharpened, vec3(0.0)), center.a);
+                // Fused brightness + contrast + saturation + RGB white balance
+                rgb = (rgb - 0.5) * uContrastFactor + 0.5 + uBrightness;
+                float luma = dot(rgb, vec3(0.299, 0.587, 0.114));
+                rgb = mix(vec3(luma), rgb, uSaturation);
+                rgb *= uRgbScale;
+
+                gl_FragColor = vec4(max(rgb, vec3(0.0)), center.a);
             }
         """
     }

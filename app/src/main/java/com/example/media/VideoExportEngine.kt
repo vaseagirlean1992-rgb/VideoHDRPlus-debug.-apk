@@ -10,6 +10,7 @@ import android.os.Build
 import android.os.Environment
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.provider.MediaStore
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
@@ -59,7 +60,7 @@ class VideoExportEngine(private val context: Context) {
 
     suspend fun exportVideo(
         state: VideoEditState,
-        onProgress: (Int, String) -> Unit
+        onProgress: (Int, String, String) -> Unit
     ): Result<VideoExportOutput> {
         val sourceUri = state.sourceUri
             ?: return Result.failure(IllegalArgumentException("Niciun videoclip selectat."))
@@ -67,7 +68,7 @@ class VideoExportEngine(private val context: Context) {
         val tempFile = File(context.cacheDir, "export_hdr_${System.currentTimeMillis()}.mp4")
         if (tempFile.exists()) tempFile.delete()
 
-        onProgress(2, "Inițializare pipeline 4K HDR & Dolby Atmos...")
+        onProgress(2, "Inițializare pipeline 4K HDR & Dolby Atmos...", "")
 
         val primaryResult = runTransformerAttempt(
             state = state,
@@ -79,7 +80,7 @@ class VideoExportEngine(private val context: Context) {
         )
 
         val finalAttempt = if (primaryResult.isFailure && state.codecPreset != VideoCodecPreset.AVC_H264) {
-            onProgress(10, "Reîncercare cu fallback compatibil H.264...")
+            onProgress(10, "Reîncercare cu fallback compatibil H.264...", "")
             if (tempFile.exists()) tempFile.delete()
             runTransformerAttempt(
                 state = state,
@@ -94,10 +95,10 @@ class VideoExportEngine(private val context: Context) {
         }
 
         return finalAttempt.fold(
-            onSuccess = {
-                onProgress(97, "Salvare în Galerie (Movies/Video HDR+)...")
+            onSuccess = { (actualW, actualH) ->
+                onProgress(97, "Salvare în Galerie (Movies/Video HDR+)...", "")
                 val outputSizeBytes = tempFile.length()
-                val fileName = buildOutputFileName(state)
+                val fileName = buildOutputFileName(state, actualW, actualH)
                 val savedUri = withContext(Dispatchers.IO) {
                     saveMp4ToMediaStore(tempFile, fileName)
                 }
@@ -121,8 +122,8 @@ class VideoExportEngine(private val context: Context) {
         outputFile: File,
         allowFallback: Boolean,
         forceH264Safe: Boolean,
-        onProgress: (Int, String) -> Unit
-    ): Result<Unit> = suspendCancellableCoroutine { continuation ->
+        onProgress: (Int, String, String) -> Unit
+    ): Result<Pair<Int, Int>> = suspendCancellableCoroutine { continuation ->
         mainHandler.post {
             val mediaItemBuilder = MediaItem.Builder().setUri(sourceUri)
             if (state.trimEndMs > state.trimStartMs && state.durationMs > 0L) {
@@ -182,7 +183,7 @@ class VideoExportEngine(private val context: Context) {
             val targetBitrate = VideoSizeOptimizer.computeEffectiveVideoBitrateBps(state)
             val encoderSettingsBuilder = VideoEncoderSettings.Builder()
                 .setBitrate(targetBitrate)
-                .setiFrameIntervalSeconds(2f)
+                .setiFrameIntervalSeconds(3f)
 
             if (state.highEfficiencyVbr) {
                 encoderSettingsBuilder.setBitrateMode(MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR)
@@ -196,7 +197,9 @@ class VideoExportEngine(private val context: Context) {
             val videoMime = if (forceH264Safe) MimeTypes.VIDEO_H264 else state.codecPreset.mimeType
 
             var completed = false
+            val exportStartMs = SystemClock.elapsedRealtime()
             val progressHolder = ProgressHolder()
+            val speedTag = if (state.fastTurboExport) " · Rapid" else ""
             val sizeTag = if (state.fileSizeTargetPreset != FileSizeTargetPreset.UNLIMITED) {
                 " · ${state.fileSizeTargetPreset.shortBadge}"
             } else {
@@ -209,10 +212,21 @@ class VideoExportEngine(private val context: Context) {
                     val progressState = current.getProgress(progressHolder)
                     if (progressState == Transformer.PROGRESS_STATE_AVAILABLE) {
                         val pct = progressHolder.progress.coerceIn(0, 96)
-                        onProgress(pct, "Codare ${state.resolutionPreset.label} · ${state.codecPreset.shortTag}$sizeTag...")
+                        val etaText = if (pct >= 3) {
+                            val elapsedMs = (SystemClock.elapsedRealtime() - exportStartMs).coerceAtLeast(1000L)
+                            val remMs = ((elapsedMs * (100 - pct)) / pct).coerceAtLeast(1000L)
+                            formatEta(remMs)
+                        } else {
+                            "Estimare timp..."
+                        }
+                        onProgress(
+                            pct,
+                            "Codare ${state.resolutionPreset.label} · ${state.codecPreset.shortTag}$speedTag$sizeTag...",
+                            etaText
+                        )
                     }
                     if (!completed && progressState != Transformer.PROGRESS_STATE_NOT_STARTED) {
-                        mainHandler.postDelayed(this, 250L)
+                        mainHandler.postDelayed(this, 400L)
                     }
                 }
             }
@@ -226,7 +240,9 @@ class VideoExportEngine(private val context: Context) {
                         completed = true
                         mainHandler.removeCallbacks(progressRunnable)
                         activeTransformer = null
-                        if (continuation.isActive) continuation.resume(Result.success(Unit))
+                        if (continuation.isActive) {
+                            continuation.resume(Result.success(exportResult.width to exportResult.height))
+                        }
                     }
 
                     override fun onError(
@@ -382,12 +398,29 @@ class VideoExportEngine(private val context: Context) {
         }
     }
 
-    private fun buildOutputFileName(state: VideoEditState): String {
-        val resTag = when (state.resolutionPreset) {
-            VideoResolutionPreset.UHD_4K -> "3840x2160p"
-            VideoResolutionPreset.FHD_1080 -> "1920x1080p"
-            VideoResolutionPreset.HD_720 -> "1280x720p"
-            VideoResolutionPreset.ORIGINAL -> "NATIV"
+    private fun formatEta(remainingMs: Long): String {
+        val sec = (remainingMs / 1000L).coerceAtLeast(1L)
+        val hours = sec / 3600L
+        val mins = (sec % 3600L) / 60L
+        val remSecs = sec % 60L
+        return when {
+            hours > 0 -> "~${hours}h ${mins}m rămase"
+            mins > 0 -> "~${mins}m ${remSecs}s rămase"
+            else -> "~${remSecs}s rămase"
+        }
+    }
+
+    private fun buildOutputFileName(
+        state: VideoEditState,
+        actualWidth: Int = 0,
+        actualHeight: Int = 0
+    ): String {
+        val resTag = when {
+            actualWidth > 0 && actualHeight > 0 -> "${actualWidth}x${actualHeight}p"
+            state.resolutionPreset == VideoResolutionPreset.UHD_4K -> "3840x2160p"
+            state.resolutionPreset == VideoResolutionPreset.FHD_1080 -> "1920x1080p"
+            state.resolutionPreset == VideoResolutionPreset.HD_720 -> "1280x720p"
+            else -> "NATIV"
         }
         val hdrTag = if (state.hdrExportMode == HdrExportMode.KEEP_HDR) "HDR" else "SDR"
         val sizeTag = when (state.fileSizeTargetPreset) {

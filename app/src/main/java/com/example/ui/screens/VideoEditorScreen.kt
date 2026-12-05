@@ -104,6 +104,7 @@ fun VideoEditorScreen(
     state: VideoEditState,
     info: InspectedMediaInfo?,
     audioProcessor: SpatialMasteringAudioProcessor,
+    isExporting: Boolean,
     onPickVideoGallery: () -> Unit,
     onPickAnyVideoFormat: () -> Unit,
     onPickAudioTrack: () -> Unit,
@@ -206,6 +207,12 @@ fun VideoEditorScreen(
 
     LaunchedEffect(state.muteOriginalAudio) {
         exoPlayer.volume = if (state.muteOriginalAudio) 0f else 1f
+    }
+
+    LaunchedEffect(isExporting) {
+        if (isExporting && exoPlayer.isPlaying) {
+            exoPlayer.pause()
+        }
     }
 
     LaunchedEffect(exoPlayer, isPlaying, state.trimStartMs, state.trimEndMs) {
@@ -427,7 +434,7 @@ fun VideoEditorScreen(
                                 val sizeBadge = if (state.fileSizeTargetPreset != FileSizeTargetPreset.UNLIMITED) {
                                     "$srcSize → ~${formatFileSize(estBytes)} (${state.fileSizeTargetPreset.shortBadge})"
                                 } else {
-                                    "Mărime sursă: $srcSize"
+                                    "$srcSize → ~${formatFileSize(estBytes)} (${state.targetBitrateMbps} Mbps)"
                                 }
                                 TelemetryBadge(
                                     label = sizeBadge,

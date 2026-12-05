@@ -118,7 +118,8 @@ data class VideoEditState(
     val upscaleMode: UpscaleMode = UpscaleMode.AUTO,
     val detailSharpness: Float = 0.55f,
     val denoiseDeblock: Float = 0.25f,
-    val targetBitrateMbps: Int = 55,
+    val targetBitrateMbps: Int = 20,
+    val fastTurboExport: Boolean = false,
     val fileSizeTargetPreset: FileSizeTargetPreset = FileSizeTargetPreset.UNLIMITED,
     val customMaxSizeMb: Int = 1920,
     val highEfficiencyVbr: Boolean = true,
@@ -226,7 +227,11 @@ data class DeviceCapabilities(
 
 sealed interface ExportUiState {
     data object Idle : ExportUiState
-    data class Processing(val progressPercent: Int, val stageLabel: String) : ExportUiState
+    data class Processing(
+        val progressPercent: Int,
+        val stageLabel: String,
+        val etaLabel: String = ""
+    ) : ExportUiState
     data class Success(
         val outputUri: Uri,
         val fileName: String,
