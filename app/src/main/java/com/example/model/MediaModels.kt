@@ -1,0 +1,227 @@
+package com.example.model
+
+import android.net.Uri
+import kotlinx.serialization.Serializable
+
+enum class MediaKind {
+    VIDEO,
+    PHOTO,
+    AUDIO
+}
+
+enum class UpscaleMode(val label: String) {
+    AUTO("Automat (AI/GPU)"),
+    MANUAL("Manual Pro")
+}
+
+enum class HdrProfile(val label: String, val isHdr: Boolean) {
+    SDR_BT709("SDR BT.709", false),
+    HDR10_PQ("HDR10 · BT.2020 PQ", true),
+    HLG_BT2020("HLG · BT.2020", true),
+    DOLBY_VISION("Dolby Vision", true),
+    ULTRA_HDR_GAINMAP("Ultra HDR Gainmap", true)
+}
+
+enum class VideoResolutionPreset(
+    val label: String,
+    val targetWidth: Int?,
+    val targetHeight: Int?
+) {
+    UHD_4K("4K UHD (3840×2160p)", 3840, 2160),
+    FHD_1080("Full HD (1920×1080p)", 1920, 1080),
+    HD_720("HD (1280×720p)", 1280, 720),
+    ORIGINAL("Rezoluție Nativă", null, null)
+}
+
+enum class VideoCodecPreset(val label: String, val shortTag: String, val mimeType: String) {
+    HEVC_H265("H.265 / HEVC (4K HDR)", "HEVC", "video/hevc"),
+    AVC_H264("H.264 / AVC (Compatibil)", "H.264", "video/avc"),
+    AV1("AV1 (Eficiență Maximă)", "AV1", "video/av01")
+}
+
+enum class VideoAspectPreset(val label: String, val ratio: Float?) {
+    ORIGINAL("Original", null),
+    CINEMA_16_9("16:9 Cinema", 16f / 9f),
+    VERTICAL_9_16("9:16 Reels", 9f / 16f),
+    SQUARE_1_1("1:1 Pătrat", 1f),
+    CLASSIC_4_3("4:3 Classic", 4f / 3f)
+}
+
+enum class HdrExportMode(val label: String, val description: String) {
+    KEEP_HDR("Păstrează 10-bit HDR", "Menține gama dinamică BT.2020 HDR10/HLG nativă"),
+    TONE_MAP_OPEN_GL("Tone-Map HDR → SDR (GPU)", "Conversie OpenGL echilibrată pentru orice ecran"),
+    TONE_MAP_MEDIACODEC("Tone-Map Hardware", "Conversie MediaCodec (Android 12+)")
+}
+
+enum class ColorLutPreset(
+    val label: String,
+    val brightnessOffset: Float,
+    val contrastOffset: Float,
+    val saturationOffset: Float,
+    val redScale: Float,
+    val greenScale: Float,
+    val blueScale: Float
+) {
+    NATURAL("Natural", 0f, 0f, 0f, 1f, 1f, 1f),
+    HDR10_CINEMA("HDR10+ Cinema", 0.04f, 0.22f, 22f, 1.05f, 1.01f, 0.96f),
+    VIVID_4K("Vivid 4K", 0.06f, 0.16f, 38f, 1.04f, 1.03f, 1.02f),
+    TEAL_ORANGE("Teal & Orange", 0.0f, 0.20f, 18f, 1.12f, 0.99f, 0.90f),
+    GOLDEN_HOUR("Golden Hour", 0.07f, 0.12f, 26f, 1.15f, 1.04f, 0.84f),
+    NOIR_MONO("Noir HDR", 0.02f, 0.34f, -100f, 1f, 1f, 1f)
+}
+
+enum class AudioSpatialPreset(
+    val label: String,
+    val badge: String,
+    val spatialWidth: Float,
+    val bassBoostDb: Float,
+    val clarityDb: Float,
+    val masterGainDb: Float
+) {
+    ORIGINAL("Original", "PCM", 0f, 0f, 0f, 0f),
+    DOLBY_ATMOS_SURROUND("Atmos 3D Surround", "ATMOS", 0.85f, 4.0f, 3.5f, 1.5f),
+    CINEMA_BASS("Cinema Sub-Bass", "BASS+", 0.60f, 7.5f, 2.0f, 1.0f),
+    VOCAL_CLARITY("Dialog Clar", "VOICE", 0.30f, -1.5f, 5.5f, 2.0f),
+    CONCERT_WIDE("Scenă Largă", "360°", 1.0f, 3.0f, 4.0f, 1.0f)
+}
+
+enum class PhotoExportFormat(val label: String, val extension: String, val mimeType: String) {
+    ULTRA_HDR_JPEG("Ultra HDR JPEG", "jpg", "image/jpeg"),
+    JPEG("JPEG Pro (98%)", "jpg", "image/jpeg"),
+    PNG("PNG Fără Pierderi", "png", "image/png"),
+    WEBP("WebP HDR/Compact", "webp", "image/webp")
+}
+
+enum class PhotoResolutionPreset(val label: String, val maxEdgePx: Int?) {
+    UHD_4K_3840("4K UHD (3840×2160p)", 3840),
+    FHD_1920("Full HD (1920px)", 1920),
+    ORIGINAL("Rezoluție Nativă", null)
+}
+
+enum class FileSizeTargetPreset(
+    val label: String,
+    val shortBadge: String,
+    val maxBytes: Long?
+) {
+    UNLIMITED("Fără limită (Max Calitate)", "MAX", null),
+    UNDER_2GB("≤ 2 GB (Din 4+ GB · Fără Pierdere)", "≤ 2 GB", 1_920_000_000L),
+    UNDER_1GB("≤ 1 GB (Compact 4K/HD)", "≤ 1 GB", 960_000_000L),
+    CUSTOM("Personalizat (MB / GB)", "CUSTOM", null)
+}
+
+data class VideoEditState(
+    val sourceUri: Uri? = null,
+    val sourceName: String = "",
+    val sourceWidth: Int = 0,
+    val sourceHeight: Int = 0,
+    val sourceFileSizeBytes: Long = 0L,
+    val upscaleMode: UpscaleMode = UpscaleMode.AUTO,
+    val detailSharpness: Float = 0.55f,
+    val denoiseDeblock: Float = 0.25f,
+    val targetBitrateMbps: Int = 55,
+    val fileSizeTargetPreset: FileSizeTargetPreset = FileSizeTargetPreset.UNLIMITED,
+    val customMaxSizeMb: Int = 1920,
+    val highEfficiencyVbr: Boolean = true,
+    val autoUpscaleSummary: String = "",
+    val audioOverlayUri: Uri? = null,
+    val audioOverlayName: String? = null,
+    val durationMs: Long = 0L,
+    val trimStartMs: Long = 0L,
+    val trimEndMs: Long = 0L,
+    val rotationDegrees: Float = 0f,
+    val aspectPreset: VideoAspectPreset = VideoAspectPreset.ORIGINAL,
+    val brightness: Float = 0f,
+    val contrast: Float = 0f,
+    val saturation: Float = 0f,
+    val hue: Float = 0f,
+    val hdrPopGain: Float = 0.25f,
+    val lutPreset: ColorLutPreset = ColorLutPreset.HDR10_CINEMA,
+    val audioPreset: AudioSpatialPreset = AudioSpatialPreset.DOLBY_ATMOS_SURROUND,
+    val spatialWidth: Float = 0.85f,
+    val bassBoostDb: Float = 4.0f,
+    val clarityDb: Float = 3.5f,
+    val masterGainDb: Float = 1.5f,
+    val muteOriginalAudio: Boolean = false,
+    val playbackSpeed: Float = 1.0f,
+    val resolutionPreset: VideoResolutionPreset = VideoResolutionPreset.UHD_4K,
+    val codecPreset: VideoCodecPreset = VideoCodecPreset.HEVC_H265,
+    val hdrExportMode: HdrExportMode = HdrExportMode.KEEP_HDR
+)
+
+data class PhotoEditState(
+    val sourceUri: Uri? = null,
+    val sourceName: String = "",
+    val sourceWidth: Int = 0,
+    val sourceHeight: Int = 0,
+    val upscaleMode: UpscaleMode = UpscaleMode.AUTO,
+    val autoUpscaleSummary: String = "",
+    val exposure: Float = 0f,
+    val contrast: Float = 1f,
+    val saturation: Float = 1f,
+    val warmth: Float = 0f,
+    val tint: Float = 0f,
+    val hdrGainBoost: Float = 0.30f,
+    val vignette: Float = 0f,
+    val sharpness: Float = 0.35f,
+    val rotationDegrees: Int = 0,
+    val flipHorizontal: Boolean = false,
+    val aspectPreset: VideoAspectPreset = VideoAspectPreset.ORIGINAL,
+    val lutPreset: ColorLutPreset = ColorLutPreset.HDR10_CINEMA,
+    val exportFormat: PhotoExportFormat = PhotoExportFormat.ULTRA_HDR_JPEG,
+    val resolutionPreset: PhotoResolutionPreset = PhotoResolutionPreset.UHD_4K_3840
+)
+
+data class InspectedMediaInfo(
+    val uri: Uri,
+    val displayName: String,
+    val mimeType: String,
+    val containerFormat: String,
+    val fileSizeBytes: Long,
+    val mediaKind: MediaKind,
+    val width: Int,
+    val height: Int,
+    val durationMs: Long,
+    val frameRate: Float,
+    val videoCodec: String,
+    val hdrProfile: HdrProfile,
+    val colorStandardLabel: String,
+    val bitDepthLabel: String,
+    val audioCodec: String,
+    val audioChannels: Int,
+    val audioSampleRateHz: Int,
+    val isDolbyAtmosOrMultiChannel: Boolean,
+    val hasUltraHdrGainmap: Boolean
+)
+
+data class DeviceCapabilities(
+    val supports4kHevcEncode: Boolean = false,
+    val supportsHdr10Encode: Boolean = false,
+    val supportsAv1Encode: Boolean = false,
+    val supportsUltraHdrGainmap: Boolean = false,
+    val spatialAudioAvailable: Boolean = false,
+    val spatialAudioEnabled: Boolean = false,
+    val hdrDisplaySupported: Boolean = false
+)
+
+sealed interface ExportUiState {
+    data object Idle : ExportUiState
+    data class Processing(val progressPercent: Int, val stageLabel: String) : ExportUiState
+    data class Success(
+        val outputUri: Uri,
+        val fileName: String,
+        val summary: String,
+        val isVideo: Boolean
+    ) : ExportUiState
+    data class Error(val message: String) : ExportUiState
+}
+
+@Serializable
+data class RecentProjectRecord(
+    val id: String,
+    val title: String,
+    val uriString: String,
+    val kind: String,
+    val badge: String,
+    val resolutionLabel: String,
+    val timestampMs: Long
+)

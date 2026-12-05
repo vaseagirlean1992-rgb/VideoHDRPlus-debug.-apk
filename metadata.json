@@ -1,0 +1,6 @@
+{
+  "name": "Video HDR+",
+  "description": "Editor profesional foto și video în 4K HDR cu procesare audio spațială Dolby Atmos pentru toate formatele.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

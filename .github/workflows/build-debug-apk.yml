@@ -1,0 +1,131 @@
+name: Build & Release Debug APK
+
+on:
+  push:
+    branches:
+      - main
+      - master
+    tags:
+      - 'v*'
+  pull_request:
+    branches:
+      - main
+      - master
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-debug-apk:
+    name: Build Video HDR+ Debug APK
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Accept Android SDK licenses
+        run: |
+          if [ -n "${ANDROID_HOME:-}" ] && [ -x "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" ]; then
+            yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null 2>&1 || true
+          fi
+
+      - name: Prepare debug keystore and environment config
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: |
+          if [ -s debug.keystore.base64 ]; then
+            base64 -d debug.keystore.base64 > debug.keystore
+          elif [ ! -f debug.keystore ]; then
+            keytool -genkeypair -v \
+              -keystore debug.keystore \
+              -storepass android \
+              -alias androiddebugkey \
+              -keypass android \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
+          fi
+
+          if [ ! -f .env ]; then
+            cp .env.example .env
+          fi
+          if [ -n "${GEMINI_API_KEY:-}" ]; then
+            echo "GEMINI_API_KEY=${GEMINI_API_KEY}" >> .env
+          fi
+
+          chmod +x gradlew
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Run JVM unit tests
+        run: ./gradlew :app:testDebugUnitTest --tests "com.example.ExampleUnitTest" --no-daemon
+
+      - name: Build Debug APK
+        run: ./gradlew :app:assembleDebug --no-daemon
+
+      - name: Stage APK for Artifact & Release
+        id: stage_apk
+        run: |
+          mkdir -p release-artifacts
+          APK_SOURCE=$(find app/build/outputs/apk/debug -maxdepth 2 -name "*.apk" | head -n 1)
+          if [ -z "$APK_SOURCE" ]; then
+            echo "Debug APK not found in app/build/outputs/apk/debug"
+            exit 1
+          fi
+          cp "$APK_SOURCE" release-artifacts/VideoHDRPlus-debug.apk
+          SHA256=$(sha256sum release-artifacts/VideoHDRPlus-debug.apk | awk '{print $1}')
+          echo "sha256=$SHA256" >> "$GITHUB_OUTPUT"
+          ls -lh release-artifacts/VideoHDRPlus-debug.apk
+
+      - name: Upload Debug APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: VideoHDRPlus-debug-apk
+          path: release-artifacts/VideoHDRPlus-debug.apk
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Prepare Release Metadata
+        if: github.event_name != 'pull_request'
+        id: release_meta
+        run: |
+          if [[ "${{ github.ref }}" == refs/tags/* ]]; then
+            TAG="${{ github.ref_name }}"
+            TITLE="Video HDR+ ${TAG} (Debug APK)"
+          else
+            TAG="debug-latest"
+            TITLE="Video HDR+ Latest Debug APK"
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "title=$TITLE" >> "$GITHUB_OUTPUT"
+
+      - name: Publish Debug APK to GitHub Releases
+        if: github.event_name != 'pull_request'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.release_meta.outputs.tag }}
+          name: ${{ steps.release_meta.outputs.title }}
+          body: |
+            ## Video HDR+ — Debug APK
+
+            Descărcare directă APK (`VideoHDRPlus-debug.apk`) generat automat din commit-ul `${{ github.sha }}`.
+
+            - **SHA-256:** `${{ steps.stage_apk.outputs.sha256 }}`
+            - **Aplicație:** Editor Foto & Video 4K HDR10+ (3840×2160p Automat/Manual), Dolby Atmos DSP, Compresie 4+ GB → ≤ 2 GB
+          files: release-artifacts/VideoHDRPlus-debug.apk
+          prerelease: false
+          make_latest: true

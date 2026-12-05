@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Video HDR+</string>
+    <string name="studio_tagline">4K HDR &amp; DOLBY ATMOS STUDIO</string>
+    <string name="studio_hero_title">Colorizare 4K HDR &amp; Audio Spațial</string>
+    <string name="studio_hero_subtitle">Editează poze și videoclipuri în toate formatele cu mapare HDR10+, Gainmap Ultra HDR și masterizare Dolby Atmos.</string>
+    <string name="action_edit_video">Editează Video</string>
+    <string name="action_edit_photo">Editează Foto</string>
+    <string name="action_all_formats">Toate Formatele</string>
+    <string name="action_demo_photo">Foto Demo HDR</string>
+    <string name="action_demo_video">Clip Demo 4K</string>
+    <string name="nav_studio">Studio</string>
+    <string name="nav_video">Video 4K</string>
+    <string name="nav_photo">Foto HDR</string>
+    <string name="nav_inspector">Formate</string>
+    <string name="section_capabilities">Capabilități Hardware Dispozitiv</string>
+    <string name="section_recent_exports">Proiecte &amp; Exporturi Recente</string>
+    <string name="empty_recent_title">Niciun export încă</string>
+    <string name="empty_recent_subtitle">Importă un clip video sau o fotografie pentru a începe editarea în 4K HDR și Dolby Atmos.</string>
+    <string name="video_empty_title">Studio Video 4K HDR</string>
+    <string name="video_empty_subtitle">Deschide MP4, MKV, MOV, WebM, HEVC, AV1 sau HDR10+/Dolby Vision.</string>
+    <string name="photo_empty_title">Studio Foto Ultra HDR</string>
+    <string name="photo_empty_subtitle">Deschide JPEG, Ultra HDR Gainmap, PNG, WebP, HEIC sau RAW/DNG.</string>
+    <string name="inspector_empty_title">Inspector &amp; Convertor Formate</string>
+    <string name="inspector_empty_subtitle">Analizează codecurile, profilul HDR, rata de cadre și canalele audio Dolby Atmos ale oricărui fișier.</string>
+    <string name="btn_pick_video_gallery">Alege Video din Galerie</string>
+    <string name="btn_pick_any_video">Deschide Orice Format (MKV/MOV/AV1)</string>
+    <string name="btn_pick_photo_gallery">Alege Foto din Galerie</string>
+    <string name="btn_pick_any_photo">Deschide Orice Format Foto</string>
+    <string name="btn_pick_audio_track">Adaugă Pistă Audio / Atmos</string>
+    <string name="btn_export_4k">Exportă 4K HDR</string>
+    <string name="btn_save_photo">Salvează Foto</string>
+    <string name="btn_share">Distribuie</string>
+    <string name="btn_reset">Resetează</string>
+    <string name="hold_to_compare">Ține apăsat pentru Original</string>
+    <string name="cd_studio_hero">Fundal studio colorizare 4K HDR</string>
+    <string name="cd_back">Înapoi</string>
+    <string name="cd_play_pause">Redă sau pune pauză</string>
+    <string name="cd_rotate">Rotește 90 de grade</string>
+    <string name="cd_flip">Oglindește orizontal</string>
+    <string name="cd_compare">Compară cu originalul</string>
+    <string name="cd_photo_preview">Previzualizare fotografie editată</string>
+    <string name="cd_export_media">Exportă media</string>
+</resources>

@@ -1,0 +1,429 @@
+package com.example.media
+
+import android.content.ContentValues
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.media.MediaCodecInfo
+import android.net.Uri
+import android.os.Build
+import android.os.Environment
+import android.os.Handler
+import android.os.Looper
+import android.provider.MediaStore
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MimeTypes
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.effect.Presentation
+import androidx.media3.transformer.Composition
+import androidx.media3.transformer.DefaultEncoderFactory
+import androidx.media3.transformer.EditedMediaItem
+import androidx.media3.transformer.EditedMediaItemSequence
+import androidx.media3.transformer.Effects
+import androidx.media3.transformer.ExportException
+import androidx.media3.transformer.ExportResult
+import androidx.media3.transformer.ProgressHolder
+import androidx.media3.transformer.Transformer
+import androidx.media3.transformer.VideoEncoderSettings
+import com.example.R
+import com.example.model.FileSizeTargetPreset
+import com.example.model.HdrExportMode
+import com.example.model.VideoCodecPreset
+import com.example.model.VideoEditState
+import com.example.model.VideoResolutionPreset
+import java.io.File
+import java.io.FileOutputStream
+import kotlin.coroutines.resume
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
+
+data class VideoExportOutput(
+    val uri: Uri,
+    val fileName: String,
+    val fileSizeBytes: Long
+)
+
+@UnstableApi
+class VideoExportEngine(private val context: Context) {
+
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var activeTransformer: Transformer? = null
+
+    fun cancelActiveExport() {
+        mainHandler.post {
+            activeTransformer?.cancel()
+            activeTransformer = null
+        }
+    }
+
+    suspend fun exportVideo(
+        state: VideoEditState,
+        onProgress: (Int, String) -> Unit
+    ): Result<VideoExportOutput> {
+        val sourceUri = state.sourceUri
+            ?: return Result.failure(IllegalArgumentException("Niciun videoclip selectat."))
+
+        val tempFile = File(context.cacheDir, "export_hdr_${System.currentTimeMillis()}.mp4")
+        if (tempFile.exists()) tempFile.delete()
+
+        onProgress(2, "Inițializare pipeline 4K HDR & Dolby Atmos...")
+
+        val primaryResult = runTransformerAttempt(
+            state = state,
+            sourceUri = sourceUri,
+            outputFile = tempFile,
+            allowFallback = true,
+            forceH264Safe = false,
+            onProgress = onProgress
+        )
+
+        val finalAttempt = if (primaryResult.isFailure && state.codecPreset != VideoCodecPreset.AVC_H264) {
+            onProgress(10, "Reîncercare cu fallback compatibil H.264...")
+            if (tempFile.exists()) tempFile.delete()
+            runTransformerAttempt(
+                state = state,
+                sourceUri = sourceUri,
+                outputFile = tempFile,
+                allowFallback = true,
+                forceH264Safe = true,
+                onProgress = onProgress
+            )
+        } else {
+            primaryResult
+        }
+
+        return finalAttempt.fold(
+            onSuccess = {
+                onProgress(97, "Salvare în Galerie (Movies/Video HDR+)...")
+                val outputSizeBytes = tempFile.length()
+                val fileName = buildOutputFileName(state)
+                val savedUri = withContext(Dispatchers.IO) {
+                    saveMp4ToMediaStore(tempFile, fileName)
+                }
+                tempFile.delete()
+                if (savedUri != null) {
+                    Result.success(VideoExportOutput(savedUri, fileName, outputSizeBytes))
+                } else {
+                    Result.failure(IllegalStateException("Nu s-a putut salva fișierul în galerie."))
+                }
+            },
+            onFailure = { error ->
+                tempFile.delete()
+                Result.failure(error)
+            }
+        )
+    }
+
+    private suspend fun runTransformerAttempt(
+        state: VideoEditState,
+        sourceUri: Uri,
+        outputFile: File,
+        allowFallback: Boolean,
+        forceH264Safe: Boolean,
+        onProgress: (Int, String) -> Unit
+    ): Result<Unit> = suspendCancellableCoroutine { continuation ->
+        mainHandler.post {
+            val mediaItemBuilder = MediaItem.Builder().setUri(sourceUri)
+            if (state.trimEndMs > state.trimStartMs && state.durationMs > 0L) {
+                val isTrimmed = state.trimStartMs > 0L || state.trimEndMs < state.durationMs
+                if (isTrimmed) {
+                    mediaItemBuilder.setClippingConfiguration(
+                        MediaItem.ClippingConfiguration.Builder()
+                            .setStartPositionMs(state.trimStartMs)
+                            .setEndPositionMs(state.trimEndMs)
+                            .build()
+                    )
+                }
+            }
+
+            val audioProcessor = SpatialMasteringAudioProcessor()
+            VideoEffectsFactory.configureAudioProcessor(audioProcessor, state)
+            val videoEffects = VideoEffectsFactory.buildVideoEffects(state, includeOutputResolution = true)
+
+            val mainEditedItem = EditedMediaItem.Builder(mediaItemBuilder.build())
+                .setRemoveAudio(state.muteOriginalAudio)
+                .setEffects(
+                    Effects(
+                        if (state.muteOriginalAudio) emptyList() else listOf(audioProcessor),
+                        videoEffects
+                    )
+                )
+                .build()
+
+            val mainSequence = EditedMediaItemSequence.withAudioAndVideoFrom(listOf(mainEditedItem))
+            val sequences = mutableListOf(mainSequence)
+
+            state.audioOverlayUri?.let { audioUri ->
+                val overlayAudioProcessor = SpatialMasteringAudioProcessor()
+                VideoEffectsFactory.configureAudioProcessor(overlayAudioProcessor, state)
+                val bgAudioItem = EditedMediaItem.Builder(MediaItem.fromUri(audioUri))
+                    .setEffects(Effects(listOf(overlayAudioProcessor), emptyList()))
+                    .build()
+                val bgSequence = EditedMediaItemSequence.withAudioFrom(listOf(bgAudioItem))
+                    .buildUpon()
+                    .setIsLooping(true)
+                    .build()
+                sequences.add(bgSequence)
+            }
+
+            val hdrMode = when {
+                forceH264Safe -> Composition.HDR_MODE_TONE_MAP_HDR_TO_SDR_USING_OPEN_GL
+                state.hdrExportMode == HdrExportMode.KEEP_HDR -> Composition.HDR_MODE_KEEP_HDR
+                state.hdrExportMode == HdrExportMode.TONE_MAP_MEDIACODEC ->
+                    Composition.HDR_MODE_TONE_MAP_HDR_TO_SDR_USING_MEDIACODEC
+                else -> Composition.HDR_MODE_TONE_MAP_HDR_TO_SDR_USING_OPEN_GL
+            }
+
+            val composition = Composition.Builder(sequences)
+                .setHdrMode(hdrMode)
+                .build()
+
+            val targetBitrate = VideoSizeOptimizer.computeEffectiveVideoBitrateBps(state)
+            val encoderSettingsBuilder = VideoEncoderSettings.Builder()
+                .setBitrate(targetBitrate)
+                .setiFrameIntervalSeconds(2f)
+
+            if (state.highEfficiencyVbr) {
+                encoderSettingsBuilder.setBitrateMode(MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR)
+            }
+
+            val encoderFactory = DefaultEncoderFactory.Builder(context)
+                .setEnableFallback(allowFallback)
+                .setRequestedVideoEncoderSettings(encoderSettingsBuilder.build())
+                .build()
+
+            val videoMime = if (forceH264Safe) MimeTypes.VIDEO_H264 else state.codecPreset.mimeType
+
+            var completed = false
+            val progressHolder = ProgressHolder()
+            val sizeTag = if (state.fileSizeTargetPreset != FileSizeTargetPreset.UNLIMITED) {
+                " · ${state.fileSizeTargetPreset.shortBadge}"
+            } else {
+                ""
+            }
+            val progressRunnable = object : Runnable {
+                override fun run() {
+                    val current = activeTransformer ?: return
+                    if (completed) return
+                    val progressState = current.getProgress(progressHolder)
+                    if (progressState == Transformer.PROGRESS_STATE_AVAILABLE) {
+                        val pct = progressHolder.progress.coerceIn(0, 96)
+                        onProgress(pct, "Codare ${state.resolutionPreset.label} · ${state.codecPreset.shortTag}$sizeTag...")
+                    }
+                    if (!completed && progressState != Transformer.PROGRESS_STATE_NOT_STARTED) {
+                        mainHandler.postDelayed(this, 250L)
+                    }
+                }
+            }
+
+            val transformer = Transformer.Builder(context)
+                .setVideoMimeType(videoMime)
+                .setAudioMimeType(MimeTypes.AUDIO_AAC)
+                .setEncoderFactory(encoderFactory)
+                .addListener(object : Transformer.Listener {
+                    override fun onCompleted(composition: Composition, exportResult: ExportResult) {
+                        completed = true
+                        mainHandler.removeCallbacks(progressRunnable)
+                        activeTransformer = null
+                        if (continuation.isActive) continuation.resume(Result.success(Unit))
+                    }
+
+                    override fun onError(
+                        composition: Composition,
+                        exportResult: ExportResult,
+                        exportException: ExportException
+                    ) {
+                        completed = true
+                        mainHandler.removeCallbacks(progressRunnable)
+                        activeTransformer = null
+                        if (continuation.isActive) {
+                            continuation.resume(Result.failure(exportException))
+                        }
+                    }
+                })
+                .build()
+
+            activeTransformer = transformer
+            transformer.start(composition, outputFile.absolutePath)
+            mainHandler.postDelayed(progressRunnable, 250L)
+
+            continuation.invokeOnCancellation {
+                mainHandler.post {
+                    completed = true
+                    mainHandler.removeCallbacks(progressRunnable)
+                    transformer.cancel()
+                    activeTransformer = null
+                }
+            }
+        }
+    }
+
+    /**
+     * Generates a real 5-second MP4 demo video from the bundled HDR alpine scene using Media3 Transformer
+     * so users can test full 4K HDR video editing & audio mastering even on an empty emulator.
+     */
+    suspend fun generateDemoVideoClip(): Result<Uri> {
+        val imageFile = withContext(Dispatchers.IO) {
+            val file = File(context.cacheDir, "demo_hdr_source.jpg")
+            val bmp = BitmapFactory.decodeResource(context.resources, R.drawable.img_demo_hdr_scene_1796504288532)
+            FileOutputStream(file).use { out ->
+                bmp.compress(Bitmap.CompressFormat.JPEG, 96, out)
+            }
+            bmp.recycle()
+            file
+        }
+
+        val demoMp4 = File(context.cacheDir, "VideoHDRPlus_Demo_Scene.mp4")
+        if (demoMp4.exists()) demoMp4.delete()
+
+        return suspendCancellableCoroutine { continuation ->
+            mainHandler.post {
+                val imageItem = MediaItem.Builder()
+                    .setUri(Uri.fromFile(imageFile))
+                    .setImageDurationMs(5_000L)
+                    .build()
+
+                val editedItem = EditedMediaItem.Builder(imageItem)
+                    .setFrameRate(30)
+                    .setEffects(Effects(emptyList(), listOf(Presentation.createForHeight(1080))))
+                    .build()
+
+                val transformer = Transformer.Builder(context)
+                    .setVideoMimeType(MimeTypes.VIDEO_H264)
+                    .addListener(object : Transformer.Listener {
+                        override fun onCompleted(composition: Composition, exportResult: ExportResult) {
+                            if (continuation.isActive) {
+                                continuation.resume(Result.success(Uri.fromFile(demoMp4)))
+                            }
+                        }
+
+                        override fun onError(
+                            composition: Composition,
+                            exportResult: ExportResult,
+                            exportException: ExportException
+                        ) {
+                            if (continuation.isActive) {
+                                continuation.resume(Result.failure(exportException))
+                            }
+                        }
+                    })
+                    .build()
+
+                transformer.start(editedItem, demoMp4.absolutePath)
+                continuation.invokeOnCancellation {
+                    mainHandler.post { transformer.cancel() }
+                }
+            }
+        }
+    }
+
+    /**
+     * Generates a real 480p (854x480) low-resolution MP4 source clip so users can test
+     * automatic and manual 480p -> 3840x2160p 4K HDR upscaling right away.
+     */
+    suspend fun generateDemo480pVideoClip(): Result<Uri> {
+        val imageFile = withContext(Dispatchers.IO) {
+            val file = File(context.cacheDir, "demo_480p_source.jpg")
+            val bmp = BitmapFactory.decodeResource(context.resources, R.drawable.img_demo_hdr_scene_1796504288532)
+            FileOutputStream(file).use { out ->
+                bmp.compress(Bitmap.CompressFormat.JPEG, 82, out)
+            }
+            bmp.recycle()
+            file
+        }
+
+        val demo480p = File(context.cacheDir, "VideoHDRPlus_Source_480p.mp4")
+        if (demo480p.exists()) demo480p.delete()
+
+        return suspendCancellableCoroutine { continuation ->
+            mainHandler.post {
+                val imageItem = MediaItem.Builder()
+                    .setUri(Uri.fromFile(imageFile))
+                    .setImageDurationMs(5_000L)
+                    .build()
+
+                val editedItem = EditedMediaItem.Builder(imageItem)
+                    .setFrameRate(24)
+                    .setEffects(
+                        Effects(
+                            emptyList(),
+                            listOf(Presentation.createForWidthAndHeight(854, 480, Presentation.LAYOUT_SCALE_TO_FIT_WITH_CROP))
+                        )
+                    )
+                    .build()
+
+                val transformer = Transformer.Builder(context)
+                    .setVideoMimeType(MimeTypes.VIDEO_H264)
+                    .addListener(object : Transformer.Listener {
+                        override fun onCompleted(composition: Composition, exportResult: ExportResult) {
+                            if (continuation.isActive) {
+                                continuation.resume(Result.success(Uri.fromFile(demo480p)))
+                            }
+                        }
+
+                        override fun onError(
+                            composition: Composition,
+                            exportResult: ExportResult,
+                            exportException: ExportException
+                        ) {
+                            if (continuation.isActive) {
+                                continuation.resume(Result.failure(exportException))
+                            }
+                        }
+                    })
+                    .build()
+
+                transformer.start(editedItem, demo480p.absolutePath)
+                continuation.invokeOnCancellation {
+                    mainHandler.post { transformer.cancel() }
+                }
+            }
+        }
+    }
+
+    private fun buildOutputFileName(state: VideoEditState): String {
+        val resTag = when (state.resolutionPreset) {
+            VideoResolutionPreset.UHD_4K -> "3840x2160p"
+            VideoResolutionPreset.FHD_1080 -> "1920x1080p"
+            VideoResolutionPreset.HD_720 -> "1280x720p"
+            VideoResolutionPreset.ORIGINAL -> "NATIV"
+        }
+        val hdrTag = if (state.hdrExportMode == HdrExportMode.KEEP_HDR) "HDR" else "SDR"
+        val sizeTag = when (state.fileSizeTargetPreset) {
+            FileSizeTargetPreset.UNDER_2GB -> "_2GB"
+            FileSizeTargetPreset.UNDER_1GB -> "_1GB"
+            FileSizeTargetPreset.CUSTOM -> "_${state.customMaxSizeMb}MB"
+            FileSizeTargetPreset.UNLIMITED -> ""
+        }
+        return "VideoHDRPlus_${resTag}_${hdrTag}${sizeTag}_${System.currentTimeMillis()}.mp4"
+    }
+
+    private fun saveMp4ToMediaStore(sourceFile: File, displayName: String): Uri? {
+        val resolver = context.contentResolver
+        val values = ContentValues().apply {
+            put(MediaStore.Video.Media.DISPLAY_NAME, displayName)
+            put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                put(MediaStore.Video.Media.RELATIVE_PATH, "${Environment.DIRECTORY_MOVIES}/Video HDR+")
+                put(MediaStore.Video.Media.IS_PENDING, 1)
+            }
+        }
+        val uri = resolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values) ?: return null
+        return try {
+            resolver.openOutputStream(uri)?.use { out ->
+                sourceFile.inputStream().use { input ->
+                    input.copyTo(out)
+                }
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val done = ContentValues().apply { put(MediaStore.Video.Media.IS_PENDING, 0) }
+                resolver.update(uri, done, null, null)
+            }
+            uri
+        } catch (_: Exception) {
+            runCatching { resolver.delete(uri, null, null) }
+            null
+        }
+    }
+}

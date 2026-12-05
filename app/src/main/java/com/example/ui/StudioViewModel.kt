@@ -1,0 +1,475 @@
+package com.example.ui
+
+import android.app.Application
+import android.graphics.Bitmap
+import android.net.Uri
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import androidx.media3.common.util.UnstableApi
+import com.example.data.StudioHistoryStore
+import com.example.media.MediaInspector
+import com.example.media.PhotoProcessor
+import com.example.media.SpatialMasteringAudioProcessor
+import com.example.media.VideoEffectsFactory
+import com.example.media.VideoExportEngine
+import com.example.media.VideoSizeOptimizer
+import com.example.model.AudioSpatialPreset
+import com.example.model.ColorLutPreset
+import com.example.model.DeviceCapabilities
+import com.example.model.ExportUiState
+import com.example.model.FileSizeTargetPreset
+import com.example.model.HdrExportMode
+import com.example.model.InspectedMediaInfo
+import com.example.model.MediaKind
+import com.example.model.PhotoEditState
+import com.example.model.PhotoExportFormat
+import com.example.model.PhotoResolutionPreset
+import com.example.model.RecentProjectRecord
+import com.example.model.UpscaleMode
+import com.example.model.VideoAspectPreset
+import com.example.model.VideoCodecPreset
+import com.example.model.VideoEditState
+import com.example.model.VideoResolutionPreset
+import com.example.ui.components.formatFileSize
+import java.util.UUID
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+
+@UnstableApi
+class StudioViewModel(application: Application) : AndroidViewModel(application) {
+
+    private val appContext = application.applicationContext
+    private val historyStore = StudioHistoryStore(appContext)
+    private val exportEngine = VideoExportEngine(appContext)
+
+    val liveAudioProcessor = SpatialMasteringAudioProcessor()
+
+    val recentProjects: StateFlow<List<RecentProjectRecord>> = historyStore.recentProjects
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    private val _deviceCapabilities = MutableStateFlow(DeviceCapabilities())
+    val deviceCapabilities: StateFlow<DeviceCapabilities> = _deviceCapabilities.asStateFlow()
+
+    private val _videoState = MutableStateFlow(VideoEditState())
+    val videoState: StateFlow<VideoEditState> = _videoState.asStateFlow()
+
+    private val _videoInfo = MutableStateFlow<InspectedMediaInfo?>(null)
+    val videoInfo: StateFlow<InspectedMediaInfo?> = _videoInfo.asStateFlow()
+
+    private val _photoState = MutableStateFlow(PhotoEditState())
+    val photoState: StateFlow<PhotoEditState> = _photoState.asStateFlow()
+
+    private val _photoInfo = MutableStateFlow<InspectedMediaInfo?>(null)
+    val photoInfo: StateFlow<InspectedMediaInfo?> = _photoInfo.asStateFlow()
+
+    private val _photoPreviewBitmap = MutableStateFlow<Bitmap?>(null)
+    val photoPreviewBitmap: StateFlow<Bitmap?> = _photoPreviewBitmap.asStateFlow()
+
+    private val _photoHasGainmap = MutableStateFlow(false)
+    val photoHasGainmap: StateFlow<Boolean> = _photoHasGainmap.asStateFlow()
+
+    private val _inspectedInfo = MutableStateFlow<InspectedMediaInfo?>(null)
+    val inspectedInfo: StateFlow<InspectedMediaInfo?> = _inspectedInfo.asStateFlow()
+
+    private val _exportState = MutableStateFlow<ExportUiState>(ExportUiState.Idle)
+    val exportState: StateFlow<ExportUiState> = _exportState.asStateFlow()
+
+    private val _isBusy = MutableStateFlow(false)
+    val isBusy: StateFlow<Boolean> = _isBusy.asStateFlow()
+
+    init {
+        viewModelScope.launch {
+            _deviceCapabilities.value = MediaInspector.queryDeviceCapabilities(appContext)
+        }
+        VideoEffectsFactory.configureAudioProcessor(liveAudioProcessor, _videoState.value)
+    }
+
+    private var pendingForceUnder2Gb = false
+
+    fun armCompressUnder2GbOnNextPick() {
+        pendingForceUnder2Gb = true
+    }
+
+    fun loadVideo(uri: Uri) {
+        val forceUnder2Gb = pendingForceUnder2Gb
+        pendingForceUnder2Gb = false
+        viewModelScope.launch {
+            _isBusy.value = true
+            val info = MediaInspector.inspectUri(appContext, uri)
+            _videoInfo.value = info
+            val autoState = buildAutoUpscaledVideoState(info, forceUnder2Gb = forceUnder2Gb)
+            _videoState.value = autoState
+            VideoEffectsFactory.configureAudioProcessor(liveAudioProcessor, autoState)
+            _isBusy.value = false
+        }
+    }
+
+    private fun buildAutoUpscaledVideoState(
+        info: InspectedMediaInfo,
+        forceUnder2Gb: Boolean = false
+    ): VideoEditState {
+        val minDim = minOf(info.width, info.height).takeIf { it > 0 } ?: 480
+        val isLowRes = minDim <= 540
+        val isMediumHd = minDim in 541..1080
+        val isLarge4Gb = VideoSizeOptimizer.isLarge4GbPlus(info.fileSizeBytes) || forceUnder2Gb
+
+        val sharpness = when {
+            isLowRes -> 0.72f
+            isMediumHd -> 0.45f
+            else -> 0.28f
+        }
+        val denoise = when {
+            isLowRes -> 0.42f
+            isMediumHd -> 0.18f
+            else -> 0.10f
+        }
+        val hdrPop = when {
+            isLowRes -> 0.36f
+            isMediumHd -> 0.26f
+            else -> 0.20f
+        }
+        val contrast = if (isLowRes) 0.08f else 0.03f
+        val saturation = if (isLowRes) 14f else 6f
+        val bitrate = if (isLowRes || isMediumHd) 55 else 65
+        val targetPreset = if (isLarge4Gb) FileSizeTargetPreset.UNDER_2GB else FileSizeTargetPreset.UNLIMITED
+
+        val baseState = VideoEditState(
+            sourceUri = info.uri,
+            sourceName = info.displayName,
+            sourceWidth = info.width,
+            sourceHeight = info.height,
+            sourceFileSizeBytes = info.fileSizeBytes,
+            upscaleMode = UpscaleMode.AUTO,
+            detailSharpness = sharpness,
+            denoiseDeblock = denoise,
+            targetBitrateMbps = bitrate,
+            fileSizeTargetPreset = targetPreset,
+            customMaxSizeMb = 1920,
+            highEfficiencyVbr = true,
+            durationMs = info.durationMs,
+            trimStartMs = 0L,
+            trimEndMs = info.durationMs,
+            contrast = contrast,
+            saturation = saturation,
+            hdrPopGain = hdrPop,
+            lutPreset = ColorLutPreset.HDR10_CINEMA,
+            resolutionPreset = VideoResolutionPreset.UHD_4K,
+            codecPreset = VideoCodecPreset.HEVC_H265,
+            hdrExportMode = HdrExportMode.KEEP_HDR
+        )
+
+        val resLabel = if (info.width > 0 && info.height > 0) "${info.width}×${info.height}p" else "SD"
+        val summary = if (isLarge4Gb) {
+            val srcSize = if (info.fileSizeBytes > 0L) formatFileSize(info.fileSizeBytes) else "4+ GB"
+            val estSize = formatFileSize(VideoSizeOptimizer.estimateOutputSizeBytes(baseState))
+            val qScore = VideoSizeOptimizer.computePerceptualQualityScore(baseState)
+            "Automat ($srcSize → ~$estSize): 4K UHD HEVC VBR · Calitate vizuală ~$qScore% · Atmos"
+        } else {
+            "Automat: $resLabel → 3840×2160p HDR10+ · Claritate ${(sharpness * 100).toInt()}% · Deblock ${(denoise * 100).toInt()}% · Atmos"
+        }
+
+        return baseState.copy(autoUpscaleSummary = summary)
+    }
+
+    fun setVideoUpscaleMode(mode: UpscaleMode) {
+        val info = _videoInfo.value
+        if (mode == UpscaleMode.AUTO && info != null) {
+            val current = _videoState.value
+            val keepUnder2Gb = current.fileSizeTargetPreset == FileSizeTargetPreset.UNDER_2GB
+            val auto = buildAutoUpscaledVideoState(info, forceUnder2Gb = keepUnder2Gb).copy(
+                trimStartMs = current.trimStartMs,
+                trimEndMs = current.trimEndMs,
+                audioOverlayUri = current.audioOverlayUri,
+                audioOverlayName = current.audioOverlayName,
+                muteOriginalAudio = current.muteOriginalAudio,
+                audioPreset = current.audioPreset,
+                spatialWidth = current.spatialWidth,
+                bassBoostDb = current.bassBoostDb,
+                clarityDb = current.clarityDb,
+                masterGainDb = current.masterGainDb
+            )
+            _videoState.value = auto
+            VideoEffectsFactory.configureAudioProcessor(liveAudioProcessor, auto)
+        } else {
+            updateVideoState { it.copy(upscaleMode = mode) }
+        }
+    }
+
+    fun loadAudioTrackForVideo(uri: Uri) {
+        viewModelScope.launch {
+            val info = MediaInspector.inspectUri(appContext, uri)
+            _videoState.update {
+                it.copy(
+                    audioOverlayUri = uri,
+                    audioOverlayName = info.displayName
+                )
+            }
+        }
+    }
+
+    fun clearAudioTrackOverlay() {
+        _videoState.update { it.copy(audioOverlayUri = null, audioOverlayName = null) }
+    }
+
+    fun loadPhoto(uri: Uri) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            val info = MediaInspector.inspectUri(appContext, uri)
+            _photoInfo.value = info
+            val preview = PhotoProcessor.loadPreviewBitmap(appContext, uri)
+            _photoPreviewBitmap.value?.recycle()
+            _photoPreviewBitmap.value = preview?.first
+            _photoHasGainmap.value = preview?.second ?: info.hasUltraHdrGainmap
+            _photoState.value = buildAutoUpscaledPhotoState(info)
+            _isBusy.value = false
+        }
+    }
+
+    private fun buildAutoUpscaledPhotoState(info: InspectedMediaInfo): PhotoEditState {
+        val maxEdge = maxOf(info.width, info.height)
+        val isLowRes = maxEdge in 1..1280
+        val sharpness = if (isLowRes) 0.55f else 0.30f
+        val hdrBoost = if (isLowRes) 0.40f else 0.28f
+        val resLabel = if (info.width > 0) "${info.width}×${info.height}px" else "Standard"
+        return PhotoEditState(
+            sourceUri = info.uri,
+            sourceName = info.displayName,
+            sourceWidth = info.width,
+            sourceHeight = info.height,
+            upscaleMode = UpscaleMode.AUTO,
+            autoUpscaleSummary = "Automat: $resLabel → 4K UHD (3840px) · Claritate ${(sharpness * 100).toInt()}%",
+            contrast = if (isLowRes) 1.08f else 1.03f,
+            saturation = if (isLowRes) 1.12f else 1.06f,
+            hdrGainBoost = hdrBoost,
+            sharpness = sharpness,
+            lutPreset = ColorLutPreset.HDR10_CINEMA,
+            exportFormat = if (info.hasUltraHdrGainmap) {
+                PhotoExportFormat.ULTRA_HDR_JPEG
+            } else {
+                PhotoExportFormat.JPEG
+            },
+            resolutionPreset = PhotoResolutionPreset.UHD_4K_3840
+        )
+    }
+
+    fun setPhotoUpscaleMode(mode: UpscaleMode) {
+        val info = _photoInfo.value
+        if (mode == UpscaleMode.AUTO && info != null) {
+            _photoState.value = buildAutoUpscaledPhotoState(info)
+        } else {
+            _photoState.update { it.copy(upscaleMode = mode) }
+        }
+    }
+
+    fun inspectAnyMedia(uri: Uri) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            _inspectedInfo.value = MediaInspector.inspectUri(appContext, uri)
+            _isBusy.value = false
+        }
+    }
+
+    fun launchDemoPhoto(onReady: () -> Unit) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            val uri = PhotoProcessor.createDemoPhotoUri(appContext)
+            loadPhoto(uri)
+            _isBusy.value = false
+            onReady()
+        }
+    }
+
+    fun launchDemoVideo(onReady: () -> Unit) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            val result = exportEngine.generateDemoVideoClip()
+            _isBusy.value = false
+            result.onSuccess { uri ->
+                loadVideo(uri)
+                onReady()
+            }.onFailure { err ->
+                _exportState.value = ExportUiState.Error(
+                    err.localizedMessage ?: "Nu s-a putut genera clipul demo."
+                )
+            }
+        }
+    }
+
+    fun launchDemo480pTo4k(onReady: () -> Unit) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            val result = exportEngine.generateDemo480pVideoClip()
+            _isBusy.value = false
+            result.onSuccess { uri ->
+                loadVideo(uri)
+                onReady()
+            }.onFailure { err ->
+                _exportState.value = ExportUiState.Error(
+                    err.localizedMessage ?: "Nu s-a putut genera clipul 480p."
+                )
+            }
+        }
+    }
+
+    fun updateVideoState(transform: (VideoEditState) -> VideoEditState) {
+        _videoState.update { current ->
+            val updated = transform(current)
+            VideoEffectsFactory.configureAudioProcessor(liveAudioProcessor, updated)
+            updated
+        }
+    }
+
+    fun applyVideoLut(lut: ColorLutPreset) {
+        updateVideoState { it.copy(lutPreset = lut) }
+    }
+
+    fun applyAudioPreset(preset: AudioSpatialPreset) {
+        updateVideoState {
+            it.copy(
+                audioPreset = preset,
+                spatialWidth = preset.spatialWidth,
+                bassBoostDb = preset.bassBoostDb,
+                clarityDb = preset.clarityDb,
+                masterGainDb = preset.masterGainDb
+            )
+        }
+    }
+
+    fun resetVideoEdits() {
+        val info = _videoInfo.value
+        if (info != null) {
+            val auto = buildAutoUpscaledVideoState(info)
+            _videoState.value = auto
+            VideoEffectsFactory.configureAudioProcessor(liveAudioProcessor, auto)
+        } else {
+            val current = _videoState.value
+            updateVideoState {
+                VideoEditState(
+                    sourceUri = current.sourceUri,
+                    sourceName = current.sourceName,
+                    durationMs = current.durationMs,
+                    trimStartMs = 0L,
+                    trimEndMs = current.durationMs
+                )
+            }
+        }
+    }
+
+    fun exportVideo() {
+        val current = _videoState.value
+        if (current.sourceUri == null) return
+        viewModelScope.launch {
+            _exportState.value = ExportUiState.Processing(0, "Pregătire export 4K HDR...")
+            val result = exportEngine.exportVideo(current) { pct, stage ->
+                _exportState.value = ExportUiState.Processing(pct, stage)
+            }
+            result.onSuccess { output ->
+                val sizeLabel = if (output.fileSizeBytes > 0L) " · ${formatFileSize(output.fileSizeBytes)}" else ""
+                val summary = "${current.resolutionPreset.label} · ${current.codecPreset.shortTag}$sizeLabel · ${current.audioPreset.badge}"
+                _exportState.value = ExportUiState.Success(
+                    outputUri = output.uri,
+                    fileName = output.fileName,
+                    summary = summary,
+                    isVideo = true
+                )
+                historyStore.addRecentProject(
+                    RecentProjectRecord(
+                        id = UUID.randomUUID().toString(),
+                        title = output.fileName,
+                        uriString = output.uri.toString(),
+                        kind = MediaKind.VIDEO.name,
+                        badge = "${current.codecPreset.shortTag} · ${current.audioPreset.badge}",
+                        resolutionLabel = "${current.resolutionPreset.label}$sizeLabel",
+                        timestampMs = System.currentTimeMillis()
+                    )
+                )
+            }.onFailure { err ->
+                _exportState.value = ExportUiState.Error(
+                    err.localizedMessage ?: "Exportul video a eșuat."
+                )
+            }
+        }
+    }
+
+    fun cancelExport() {
+        exportEngine.cancelActiveExport()
+        _exportState.value = ExportUiState.Idle
+    }
+
+    fun updatePhotoState(transform: (PhotoEditState) -> PhotoEditState) {
+        _photoState.update(transform)
+    }
+
+    fun applyPhotoLut(lut: ColorLutPreset) {
+        _photoState.update { it.copy(lutPreset = lut) }
+    }
+
+    fun resetPhotoEdits() {
+        val info = _photoInfo.value
+        if (info != null) {
+            _photoState.value = buildAutoUpscaledPhotoState(info)
+        } else {
+            val current = _photoState.value
+            _photoState.value = PhotoEditState(
+                sourceUri = current.sourceUri,
+                sourceName = current.sourceName
+            )
+        }
+    }
+
+    fun exportPhoto() {
+        val current = _photoState.value
+        if (current.sourceUri == null) return
+        viewModelScope.launch {
+            _exportState.value = ExportUiState.Processing(5, "Pregătire randare foto HDR...")
+            val result = PhotoProcessor.exportPhotoToGallery(appContext, current) { pct, stage ->
+                _exportState.value = ExportUiState.Processing(pct, stage)
+            }
+            result.onSuccess { (uri, name) ->
+                val summary = "${current.resolutionPreset.label} · ${current.exportFormat.label}"
+                _exportState.value = ExportUiState.Success(
+                    outputUri = uri,
+                    fileName = name,
+                    summary = summary,
+                    isVideo = false
+                )
+                historyStore.addRecentProject(
+                    RecentProjectRecord(
+                        id = UUID.randomUUID().toString(),
+                        title = name,
+                        uriString = uri.toString(),
+                        kind = MediaKind.PHOTO.name,
+                        badge = current.exportFormat.extension.uppercase(),
+                        resolutionLabel = current.resolutionPreset.label,
+                        timestampMs = System.currentTimeMillis()
+                    )
+                )
+            }.onFailure { err ->
+                _exportState.value = ExportUiState.Error(
+                    err.localizedMessage ?: "Salvarea fotografiei a eșuat."
+                )
+            }
+        }
+    }
+
+    fun dismissExportDialog() {
+        _exportState.value = ExportUiState.Idle
+    }
+
+    fun clearHistory() {
+        viewModelScope.launch {
+            historyStore.clearHistory()
+        }
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+        _photoPreviewBitmap.value?.recycle()
+        exportEngine.cancelActiveExport()
+    }
+}
