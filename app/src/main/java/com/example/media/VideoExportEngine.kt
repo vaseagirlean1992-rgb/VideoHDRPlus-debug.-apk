@@ -4,7 +4,9 @@ import android.content.ContentValues
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.media.MediaCodec
 import android.media.MediaCodecInfo
+import android.media.MediaFormat
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
@@ -13,11 +15,15 @@ import android.os.Looper
 import android.os.SystemClock
 import android.provider.MediaStore
 import androidx.media3.common.ColorInfo
+import androidx.media3.common.Format
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
+import androidx.media3.common.util.MediaFormatUtil
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.effect.Presentation
+import androidx.media3.transformer.Codec
 import androidx.media3.transformer.Composition
+import androidx.media3.transformer.DefaultCodec
 import androidx.media3.transformer.DefaultEncoderFactory
 import androidx.media3.transformer.EditedMediaItem
 import androidx.media3.transformer.EditedMediaItemSequence
@@ -36,7 +42,6 @@ import com.example.model.VideoAspectPreset
 import com.example.model.VideoCodecPreset
 import com.example.model.VideoEditState
 import com.example.model.VideoResolutionPreset
-import com.google.common.collect.ImmutableList
 import java.io.File
 import java.io.FileOutputStream
 import kotlin.coroutines.resume
@@ -51,27 +56,108 @@ data class VideoExportOutput(
     val actualWidth: Int = 0,
     val actualHeight: Int = 0,
     val actualCodecTag: String = "HEVC",
-    val isHdr10Bit: Boolean = false
+    val isHdr10Bit: Boolean = false,
+    val resolutionNote: String = ""
 )
 
 private data class TransformerAttemptOutcome(
     val width: Int,
     val height: Int,
     val codecTag: String,
-    val isHdr10Bit: Boolean
+    val isHdr10Bit: Boolean,
+    val note: String = ""
 )
 
-private data class CandidateEncoders(
-    val hwSupportingSize: List<MediaCodecInfo>,
-    val hwOther: List<MediaCodecInfo>,
-    val swSupportingSize: List<MediaCodecInfo>,
-    val swOther: List<MediaCodecInfo>
+private data class Probed4kConfig(
+    val codecName: String,
+    val mimeType: String,
+    val isHardware: Boolean,
+    val useHdr10: Boolean,
+    val width: Int,
+    val height: Int,
+    val bitrateBps: Int,
+    val bitrateMode: Int?,
+    val operatingRate: Int?,
+    val fps: Int,
+    val colorFormat: Int,
+    val hdrProfile: Int?
 ) {
-    val allHwDistinct: List<MediaCodecInfo>
-        get() = (hwSupportingSize + hwOther).distinctBy { it.name }
+    val shortStageTitle: String
+        get() {
+            val codecLabel = when (mimeType) {
+                MimeTypes.VIDEO_H265 -> "HEVC"
+                MimeTypes.VIDEO_AV1 -> "AV1"
+                MimeTypes.VIDEO_H264 -> "H.264"
+                else -> mimeType
+            }
+            val modeTag = when {
+                useHdr10 -> "10-bit HDR"
+                isHardware -> "HDR+"
+                else -> "CPU HDR+"
+            }
+            return "Codare 4K UHD (${width}×${height}p) · $codecLabel $modeTag"
+        }
+}
 
-    val allSwDistinct: List<MediaCodecInfo>
-        get() = (swSupportingSize + swOther).distinctBy { it.name }
+private data class Probe4kResult(
+    val workingConfigs: List<Probed4kConfig>,
+    val maxSupportedSummary: String
+)
+
+@UnstableApi
+private class Direct4kEncoderFactory(
+    private val context: Context,
+    private val audioDelegate: Codec.EncoderFactory,
+    private val config: Probed4kConfig
+) : Codec.EncoderFactory {
+
+    override fun createForAudioEncoding(
+        format: Format,
+        logSessionId: android.media.metrics.LogSessionId?
+    ): Codec = audioDelegate.createForAudioEncoding(format, logSessionId)
+
+    override fun createForVideoEncoding(
+        format: Format,
+        logSessionId: android.media.metrics.LogSessionId?
+    ): Codec {
+        val targetColor = if (config.useHdr10 && ColorInfo.isTransferHdr(format.colorInfo)) {
+            format.colorInfo
+        } else {
+            ColorInfo.SDR_BT709_LIMITED
+        }
+        val adjustedFormat = format.buildUpon()
+            .setSampleMimeType(config.mimeType)
+            .setWidth(config.width)
+            .setHeight(config.height)
+            .setAverageBitrate(config.bitrateBps)
+            .setFrameRate(config.fps.toFloat())
+            .setColorInfo(targetColor)
+            .build()
+
+        val mediaFormat = MediaFormatUtil.createMediaFormatFromFormat(adjustedFormat).apply {
+            setInteger(MediaFormat.KEY_COLOR_FORMAT, config.colorFormat)
+            setInteger(MediaFormat.KEY_FRAME_RATE, config.fps)
+            setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
+            config.bitrateMode?.let { setInteger(MediaFormat.KEY_BITRATE_MODE, it) }
+            config.operatingRate?.let { setInteger(MediaFormat.KEY_OPERATING_RATE, it) }
+            if (config.hdrProfile != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                setInteger(MediaFormat.KEY_PROFILE, config.hdrProfile)
+            }
+        }
+
+        return DefaultCodec(
+            context,
+            adjustedFormat,
+            mediaFormat,
+            config.codecName,
+            false,
+            null
+        )
+    }
+
+    override fun isVideoFormatSupported(format: Format): Boolean = true
+    override fun audioNeedsEncoding(): Boolean = audioDelegate.audioNeedsEncoding()
+    override fun videoNeedsEncoding(): Boolean = true
 }
 
 @UnstableApi
@@ -102,38 +188,9 @@ class VideoExportEngine(private val context: Context) {
         val (targetW, targetH) = computeExpectedOutputSize(state)
         val requestedMime = state.codecPreset.mimeType
 
-        // For non-4K presets, use standard fast hardware path with fallback.
+        // Non-4K presets: standard fast hardware path with fallback.
         if (state.resolutionPreset != VideoResolutionPreset.UHD_4K || targetW <= 0 || targetH <= 0) {
-            var res = trySingleHardwarePath(state, sourceUri, tempFile, requestedMime, onProgress)
-            if (res.isFailure) {
-                if (tempFile.exists()) tempFile.delete()
-                res = runTransformerAttempt(
-                    state = state,
-                    sourceUri = sourceUri,
-                    outputFile = tempFile,
-                    overrideVideoMime = MimeTypes.VIDEO_H264,
-                    forceSdrToneMap = true,
-                    allowFallback = true,
-                    allowFormatFallback = true,
-                    enableVbrOverride = false,
-                    encoderSelector = EncoderSelector.DEFAULT,
-                    clampedCodecInfo = null,
-                    stagePrefix = "Codare compatibilă H.264",
-                    onProgress = onProgress
-                )
-            }
-            return finalizeExport(state, tempFile, res, onProgress)
-        }
-
-        // === STRICT 4K (3840x2160 / 2160x3840) ENFORCEMENT LADDER ===
-        val reqCandidates = discoverCandidateEncoders(requestedMime, targetW, targetH)
-        var attemptResult: Result<TransformerAttemptOutcome> =
-            Result.failure(IllegalStateException("Pornire export 4K..."))
-
-        // Stage 1: Requested Codec + Requested HDR + Hardware encoders reporting 4K support
-        if (reqCandidates.hwSupportingSize.isNotEmpty()) {
-            val selector = fixedListSelector(reqCandidates.hwSupportingSize)
-            attemptResult = runTransformerAttempt(
+            var res = runDefaultFactoryAttempt(
                 state = state,
                 sourceUri = sourceUri,
                 outputFile = tempFile,
@@ -142,178 +199,67 @@ class VideoExportEngine(private val context: Context) {
                 allowFallback = true,
                 allowFormatFallback = false,
                 enableVbrOverride = state.highEfficiencyVbr,
-                encoderSelector = selector,
-                clampedCodecInfo = reqCandidates.hwSupportingSize.first(),
                 stagePrefix = "Codare ${state.resolutionPreset.label} · ${state.codecPreset.shortTag}",
                 onProgress = onProgress
             )
-        }
-
-        // Stage 2: Try EACH hardware encoder directly with allowFallback=false
-        // (bypasses conservative QHD/2K VideoCapabilities caps on Samsung/Exynos/MTK)
-        if (attemptResult.isFailure) {
-            for (hwEncoder in reqCandidates.allHwDistinct.take(4)) {
-                onProgress(4, "Activare mod direct 4K UHD (${hwEncoder.name})...", "")
+            if (res.isFailure) {
                 if (tempFile.exists()) tempFile.delete()
-                attemptResult = runTransformerAttempt(
-                    state = state,
-                    sourceUri = sourceUri,
-                    outputFile = tempFile,
-                    overrideVideoMime = null,
-                    forceSdrToneMap = false,
-                    allowFallback = false,
-                    allowFormatFallback = false,
-                    enableVbrOverride = false,
-                    encoderSelector = fixedListSelector(listOf(hwEncoder)),
-                    clampedCodecInfo = hwEncoder,
-                    stagePrefix = "Codare 4K UHD Direct · ${state.codecPreset.shortTag}",
-                    onProgress = onProgress
-                )
-                if (attemptResult.isSuccess) break
-            }
-        }
-
-        // Stage 3: Hardware 4K in 8-bit + OpenGL HDR+ shader (many mobile chips cap 10-bit HDR at 2K,
-        // while supporting full 3840x2160p in 8-bit HEVC/AV1 with our GPU HDR+ tone-mapping)
-        if (attemptResult.isFailure && state.hdrExportMode == HdrExportMode.KEEP_HDR) {
-            if (reqCandidates.hwSupportingSize.isNotEmpty()) {
-                onProgress(5, "Codare 4K UHD · ${state.codecPreset.shortTag} (8-bit HDR+ GPU)...", "")
-                if (tempFile.exists()) tempFile.delete()
-                attemptResult = runTransformerAttempt(
-                    state = state,
-                    sourceUri = sourceUri,
-                    outputFile = tempFile,
-                    overrideVideoMime = null,
-                    forceSdrToneMap = true,
-                    allowFallback = true,
-                    allowFormatFallback = false,
-                    enableVbrOverride = state.highEfficiencyVbr,
-                    encoderSelector = fixedListSelector(reqCandidates.hwSupportingSize),
-                    clampedCodecInfo = reqCandidates.hwSupportingSize.first(),
-                    stagePrefix = "Codare 4K UHD · ${state.codecPreset.shortTag} HDR+",
-                    onProgress = onProgress
-                )
-            }
-            if (attemptResult.isFailure) {
-                for (hwEncoder in reqCandidates.allHwDistinct.take(4)) {
-                    if (tempFile.exists()) tempFile.delete()
-                    attemptResult = runTransformerAttempt(
-                        state = state,
-                        sourceUri = sourceUri,
-                        outputFile = tempFile,
-                        overrideVideoMime = null,
-                        forceSdrToneMap = true,
-                        allowFallback = false,
-                        allowFormatFallback = false,
-                        enableVbrOverride = false,
-                        encoderSelector = fixedListSelector(listOf(hwEncoder)),
-                        clampedCodecInfo = hwEncoder,
-                        stagePrefix = "Codare 4K UHD · ${state.codecPreset.shortTag} HDR+",
-                        onProgress = onProgress
-                    )
-                    if (attemptResult.isSuccess) break
-                }
-            }
-        }
-
-        // Stage 4: Hardware 4K H.264 (+ HDR+ shader) if hardware HEVC/AV1 rejected 3840x2160
-        if (attemptResult.isFailure && requestedMime != MimeTypes.VIDEO_H264) {
-            val h264Candidates = discoverCandidateEncoders(MimeTypes.VIDEO_H264, targetW, targetH)
-            if (h264Candidates.hwSupportingSize.isNotEmpty()) {
-                onProgress(6, "Codare 4K UHD (3840×2160p) HDR+ pe H.264 hardware...", "")
-                if (tempFile.exists()) tempFile.delete()
-                attemptResult = runTransformerAttempt(
+                res = runDefaultFactoryAttempt(
                     state = state,
                     sourceUri = sourceUri,
                     outputFile = tempFile,
                     overrideVideoMime = MimeTypes.VIDEO_H264,
                     forceSdrToneMap = true,
                     allowFallback = true,
-                    allowFormatFallback = false,
+                    allowFormatFallback = true,
                     enableVbrOverride = false,
-                    encoderSelector = fixedListSelector(h264Candidates.hwSupportingSize),
-                    clampedCodecInfo = h264Candidates.hwSupportingSize.first(),
-                    stagePrefix = "Codare 4K UHD · H.264 HDR+",
+                    stagePrefix = "Codare compatibilă · H.264",
                     onProgress = onProgress
                 )
             }
-            if (attemptResult.isFailure) {
-                for (hwAvc in h264Candidates.allHwDistinct.take(3)) {
-                    if (tempFile.exists()) tempFile.delete()
-                    attemptResult = runTransformerAttempt(
-                        state = state,
-                        sourceUri = sourceUri,
-                        outputFile = tempFile,
-                        overrideVideoMime = MimeTypes.VIDEO_H264,
-                        forceSdrToneMap = true,
-                        allowFallback = false,
-                        allowFormatFallback = false,
-                        enableVbrOverride = false,
-                        encoderSelector = fixedListSelector(listOf(hwAvc)),
-                        clampedCodecInfo = hwAvc,
-                        stagePrefix = "Codare 4K UHD · H.264 HDR+",
-                        onProgress = onProgress
-                    )
-                    if (attemptResult.isSuccess) break
-                }
-            }
+            return finalizeExport(state, tempFile, res, onProgress)
         }
 
-        // Stage 5: Android Built-in Software 4K Codec2 (c2.android.hevc.encoder / c2.android.avc.encoder)
-        // Guarantees true 3840x2160p even on mid-range phones whose hardware encoder caps at 2K/1440p!
-        if (attemptResult.isFailure) {
-            val swHevc = if (requestedMime == MimeTypes.VIDEO_H265) reqCandidates else {
-                discoverCandidateEncoders(MimeTypes.VIDEO_H265, targetW, targetH)
-            }
-            for (swEncoder in swHevc.allSwDistinct.take(2)) {
-                onProgress(7, "Codare 4K UHD reală (3840×2160p) · HEVC Software...", "")
-                if (tempFile.exists()) tempFile.delete()
-                attemptResult = runTransformerAttempt(
-                    state = state,
-                    sourceUri = sourceUri,
-                    outputFile = tempFile,
-                    overrideVideoMime = MimeTypes.VIDEO_H265,
-                    forceSdrToneMap = true,
-                    allowFallback = EncoderUtil.isSizeSupported(swEncoder, MimeTypes.VIDEO_H265, targetW, targetH),
-                    allowFormatFallback = false,
-                    enableVbrOverride = false,
-                    encoderSelector = fixedListSelector(listOf(swEncoder)),
-                    clampedCodecInfo = swEncoder,
-                    stagePrefix = "Codare 4K UHD (3840×2160p) · HEVC Pro",
-                    onProgress = onProgress
-                )
-                if (attemptResult.isSuccess) break
-            }
-
-            if (attemptResult.isFailure) {
-                val swAvc = discoverCandidateEncoders(MimeTypes.VIDEO_H264, targetW, targetH)
-                for (swEncoder in swAvc.allSwDistinct.take(2)) {
-                    onProgress(8, "Codare 4K UHD reală (3840×2160p) · H.264 Software...", "")
-                    if (tempFile.exists()) tempFile.delete()
-                    attemptResult = runTransformerAttempt(
-                        state = state,
-                        sourceUri = sourceUri,
-                        outputFile = tempFile,
-                        overrideVideoMime = MimeTypes.VIDEO_H264,
-                        forceSdrToneMap = true,
-                        allowFallback = EncoderUtil.isSizeSupported(swEncoder, MimeTypes.VIDEO_H264, targetW, targetH),
-                        allowFormatFallback = false,
-                        enableVbrOverride = false,
-                        encoderSelector = fixedListSelector(listOf(swEncoder)),
-                        clampedCodecInfo = swEncoder,
-                        stagePrefix = "Codare 4K UHD (3840×2160p) · H.264 Pro",
-                        onProgress = onProgress
-                    )
-                    if (attemptResult.isSuccess) break
-                }
-            }
+        // === STRICT 4K (3840x2160 / 2160x3840) DIRECT MEDIA-CODEC PROBE + EXPORT ===
+        val rawTargetBitrate = VideoSizeOptimizer.computeEffectiveVideoBitrateBps(state)
+        val probe = withContext(Dispatchers.Default) {
+            probeWorking4kEncoders(
+                reqW = targetW,
+                reqH = targetH,
+                requestedMime = requestedMime,
+                wantHdr10 = state.hdrExportMode == HdrExportMode.KEEP_HDR,
+                rawBitrateBps = rawTargetBitrate
+            )
         }
 
-        // Stage 6: True last resort ONLY if neither hardware nor software encoders on this device support 4K
-        if (attemptResult.isFailure) {
-            onProgress(9, "Adaptare rezoluție maximă suportată HEVC HDR+...", "")
+        var attemptResult: Result<TransformerAttemptOutcome> =
+            Result.failure(IllegalStateException("Niciun encoder 4K compatibil detectat."))
+
+        // Try each verified working 4K MediaCodec configuration (Hardware first -> 8-bit GPU HDR+ -> H.264 HW -> Software 4K)
+        for (config in probe.workingConfigs) {
+            onProgress(4, "${config.shortStageTitle}...", "")
             if (tempFile.exists()) tempFile.delete()
-            attemptResult = runTransformerAttempt(
+            val audioDelegate = DefaultEncoderFactory.Builder(context).build()
+            val directFactory = Direct4kEncoderFactory(context, audioDelegate, config)
+            attemptResult = runTransformerWithFactory(
+                state = state,
+                sourceUri = sourceUri,
+                outputFile = tempFile,
+                videoMime = config.mimeType,
+                forceSdrToneMap = !config.useHdr10,
+                encoderFactory = directFactory,
+                stagePrefix = config.shortStageTitle,
+                successNote = if (!config.isHardware) "4K Software Pro" else "",
+                onProgress = onProgress
+            )
+            if (attemptResult.isSuccess) break
+        }
+
+        // Fallback if literally no encoder on this phone accepted 3840x2160 in MediaCodec.configure
+        if (attemptResult.isFailure) {
+            onProgress(8, "Limită codec telefon (${probe.maxSupportedSummary}) · Adaptare HEVC HDR+...", "")
+            if (tempFile.exists()) tempFile.delete()
+            attemptResult = runDefaultFactoryAttempt(
                 state = state,
                 sourceUri = sourceUri,
                 outputFile = tempFile,
@@ -322,9 +268,8 @@ class VideoExportEngine(private val context: Context) {
                 allowFallback = true,
                 allowFormatFallback = true,
                 enableVbrOverride = false,
-                encoderSelector = EncoderSelector.DEFAULT,
-                clampedCodecInfo = null,
-                stagePrefix = "Codare rezoluție maximă · ${state.codecPreset.shortTag}",
+                stagePrefix = "Adaptare maximă telefon · ${state.codecPreset.shortTag}",
+                successNote = "Maxim codec telefon: ${probe.maxSupportedSummary}",
                 onProgress = onProgress
             )
         }
@@ -332,7 +277,7 @@ class VideoExportEngine(private val context: Context) {
         if (attemptResult.isFailure && requestedMime != MimeTypes.VIDEO_H264) {
             onProgress(10, "Fallback compatibil H.264...", "")
             if (tempFile.exists()) tempFile.delete()
-            attemptResult = runTransformerAttempt(
+            attemptResult = runDefaultFactoryAttempt(
                 state = state,
                 sourceUri = sourceUri,
                 outputFile = tempFile,
@@ -341,9 +286,8 @@ class VideoExportEngine(private val context: Context) {
                 allowFallback = true,
                 allowFormatFallback = true,
                 enableVbrOverride = false,
-                encoderSelector = EncoderSelector.DEFAULT,
-                clampedCodecInfo = null,
                 stagePrefix = "Codare compatibilă · H.264",
+                successNote = "Maxim codec telefon: ${probe.maxSupportedSummary}",
                 onProgress = onProgress
             )
         }
@@ -351,120 +295,222 @@ class VideoExportEngine(private val context: Context) {
         return finalizeExport(state, tempFile, attemptResult, onProgress)
     }
 
-    private suspend fun trySingleHardwarePath(
-        state: VideoEditState,
-        sourceUri: Uri,
-        tempFile: File,
-        requestedMime: String,
-        onProgress: (Int, String, String) -> Unit
-    ): Result<TransformerAttemptOutcome> {
-        var res = runTransformerAttempt(
-            state = state,
-            sourceUri = sourceUri,
-            outputFile = tempFile,
-            overrideVideoMime = null,
-            forceSdrToneMap = false,
-            allowFallback = true,
-            allowFormatFallback = false,
-            enableVbrOverride = state.highEfficiencyVbr,
-            encoderSelector = EncoderSelector.DEFAULT,
-            clampedCodecInfo = null,
-            stagePrefix = "Codare ${state.resolutionPreset.label} · ${state.codecPreset.shortTag}",
-            onProgress = onProgress
-        )
-        if (res.isFailure) {
-            if (tempFile.exists()) tempFile.delete()
-            res = runTransformerAttempt(
-                state = state,
-                sourceUri = sourceUri,
-                outputFile = tempFile,
-                overrideVideoMime = null,
-                forceSdrToneMap = state.hdrExportMode == HdrExportMode.KEEP_HDR,
-                allowFallback = true,
-                allowFormatFallback = true,
-                enableVbrOverride = false,
-                encoderSelector = EncoderSelector.DEFAULT,
-                clampedCodecInfo = null,
-                stagePrefix = "Codare ${state.resolutionPreset.label} · $requestedMime",
-                onProgress = onProgress
-            )
-        }
-        return res
-    }
-
-    private suspend fun finalizeExport(
-        state: VideoEditState,
-        tempFile: File,
-        attemptResult: Result<TransformerAttemptOutcome>,
-        onProgress: (Int, String, String) -> Unit
-    ): Result<VideoExportOutput> {
-        return attemptResult.fold(
-            onSuccess = { outcome ->
-                onProgress(97, "Salvare în Galerie (Movies/Video HDR+)...", "")
-                val outputSizeBytes = tempFile.length()
-                val fileName = buildOutputFileName(state, outcome.width, outcome.height, outcome.isHdr10Bit)
-                val savedUri = withContext(Dispatchers.IO) {
-                    saveMp4ToMediaStore(tempFile, fileName)
-                }
-                tempFile.delete()
-                if (savedUri != null) {
-                    Result.success(
-                        VideoExportOutput(
-                            uri = savedUri,
-                            fileName = fileName,
-                            fileSizeBytes = outputSizeBytes,
-                            actualWidth = outcome.width,
-                            actualHeight = outcome.height,
-                            actualCodecTag = outcome.codecTag,
-                            isHdr10Bit = outcome.isHdr10Bit
-                        )
-                    )
-                } else {
-                    Result.failure(IllegalStateException("Nu s-a putut salva fișierul în galerie."))
-                }
-            },
-            onFailure = { error ->
-                tempFile.delete()
-                Result.failure(error)
-            }
-        )
-    }
-
-    private fun discoverCandidateEncoders(
-        mime: String,
+    private fun probeWorking4kEncoders(
         reqW: Int,
-        reqH: Int
-    ): CandidateEncoders {
-        val allEncoders = EncoderUtil.getSupportedEncoders(mime)
-            .filter { info ->
-                Build.VERSION.SDK_INT < Build.VERSION_CODES.Q || !info.isAlias
-            }
+        reqH: Int,
+        requestedMime: String,
+        wantHdr10: Boolean,
+        rawBitrateBps: Int
+    ): Probe4kResult {
+        val working = mutableListOf<Probed4kConfig>()
+        var bestMaxArea = 0
+        var bestMaxLabel = "2560×1440"
 
-        val hwAll = allEncoders.filter { EncoderUtil.isHardwareAccelerated(it, mime) }
-        val swAll = allEncoders
-            .filterNot { EncoderUtil.isHardwareAccelerated(it, mime) }
-            .sortedBy { info ->
-                when {
-                    info.name.startsWith("c2.android.", ignoreCase = true) -> 0
-                    info.name.startsWith("c2.", ignoreCase = true) -> 1
-                    else -> 2
+        val mimeOrder = buildList {
+            add(requestedMime)
+            if (requestedMime != MimeTypes.VIDEO_H265) add(MimeTypes.VIDEO_H265)
+            if (requestedMime != MimeTypes.VIDEO_H264) add(MimeTypes.VIDEO_H264)
+        }.distinct()
+
+        data class BucketKey(val mime: String, val isHw: Boolean, val useHdr: Boolean)
+        val buckets = buildList {
+            // 1. Hardware requested codec + requested HDR
+            if (wantHdr10) add(BucketKey(requestedMime, isHw = true, useHdr = true))
+            // 2. Hardware requested codec in 8-bit + HDR+ GPU shader
+            add(BucketKey(requestedMime, isHw = true, useHdr = false))
+            // 3. Hardware alternate codecs (HEVC / H.264) in 8-bit
+            mimeOrder.filter { it != requestedMime }.forEach { mime ->
+                add(BucketKey(mime, isHw = true, useHdr = false))
+            }
+            // 4. Software Codec2 (c2.android.hevc.encoder / c2.android.avc.encoder) for phones whose HW caps at 2K
+            mimeOrder.forEach { mime ->
+                add(BucketKey(mime, isHw = false, useHdr = false))
+            }
+        }
+
+        val encodersByMime = mimeOrder.associateWith { mime ->
+            EncoderUtil.getSupportedEncoders(mime)
+                .filter { info -> Build.VERSION.SDK_INT < Build.VERSION_CODES.Q || !info.isAlias }
+        }
+
+        // Record true device codec max resolution for diagnostic transparency
+        encodersByMime.forEach { (mime, list) ->
+            list.forEach { info ->
+                runCatching {
+                    val vc = info.getCapabilitiesForType(mime).videoCapabilities ?: return@runCatching
+                    val maxW = vc.supportedWidths.upper
+                    val maxH = vc.getSupportedHeightsFor(maxW).upper
+                    if (maxW * maxH > bestMaxArea) {
+                        bestMaxArea = maxW * maxH
+                        bestMaxLabel = "${maxW}×${maxH}"
+                    }
                 }
             }
+        }
 
-        return CandidateEncoders(
-            hwSupportingSize = hwAll.filter { EncoderUtil.isSizeSupported(it, mime, reqW, reqH) },
-            hwOther = hwAll.filterNot { EncoderUtil.isSizeSupported(it, mime, reqW, reqH) },
-            swSupportingSize = swAll.filter { EncoderUtil.isSizeSupported(it, mime, reqW, reqH) },
-            swOther = swAll.filterNot { EncoderUtil.isSizeSupported(it, mime, reqW, reqH) }
+        for (bucket in buckets) {
+            val allForMime = encodersByMime[bucket.mime].orEmpty()
+            val candidates = if (bucket.isHw) {
+                allForMime.filter { EncoderUtil.isHardwareAccelerated(it, bucket.mime) }
+            } else {
+                allForMime
+                    .filterNot { EncoderUtil.isHardwareAccelerated(it, bucket.mime) }
+                    .sortedBy { info ->
+                        when {
+                            info.name.startsWith("c2.android.", ignoreCase = true) -> 0
+                            info.name.startsWith("c2.", ignoreCase = true) -> 1
+                            else -> 2
+                        }
+                    }
+            }
+
+            // Prefer encoders claiming 4K support first, then also directly test conservative encoders
+            val ordered = (
+                candidates.filter { EncoderUtil.isSizeSupported(it, bucket.mime, reqW, reqH) } +
+                    candidates.filterNot { EncoderUtil.isSizeSupported(it, bucket.mime, reqW, reqH) }
+                ).distinctBy { it.name }
+
+            for (info in ordered) {
+                val probed = tryProbeCodecFor4k(
+                    info = info,
+                    mime = bucket.mime,
+                    isHw = bucket.isHw,
+                    useHdr10 = bucket.useHdr,
+                    reqW = reqW,
+                    reqH = reqH,
+                    rawBitrateBps = rawBitrateBps
+                )
+                if (probed != null) {
+                    working.add(probed)
+                    break // 1 verified config per bucket is enough, keep backup buckets in list
+                }
+            }
+        }
+
+        return Probe4kResult(
+            workingConfigs = working,
+            maxSupportedSummary = bestMaxLabel
         )
     }
 
-    private fun fixedListSelector(encoders: List<MediaCodecInfo>): EncoderSelector {
-        val immutable = ImmutableList.copyOf(encoders)
-        return EncoderSelector { immutable }
+    private fun tryProbeCodecFor4k(
+        info: MediaCodecInfo,
+        mime: String,
+        isHw: Boolean,
+        useHdr10: Boolean,
+        reqW: Int,
+        reqH: Int,
+        rawBitrateBps: Int
+    ): Probed4kConfig? {
+        if (useHdr10 && Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return null
+
+        val colorFormat = if (useHdr10 && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val supportedColors = EncoderUtil.getSupportedColorFormats(info, mime)
+            if (!supportedColors.contains(0x7F00AAA0)) return null
+            0x7F00AAA0 // COLOR_Format32bitABGR2101010
+        } else {
+            MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface
+        }
+
+        val hdrProfile = if (useHdr10) {
+            EncoderUtil.getCodecProfilesForHdrFormat(mime, androidx.media3.common.C.COLOR_TRANSFER_ST2084)
+                .firstOrNull()
+        } else {
+            null
+        }
+
+        val bitrateRange = runCatching { EncoderUtil.getSupportedBitrateRange(info, mime) }.getOrNull()
+        val bitrateCandidates = listOf(rawBitrateBps, maxOf(rawBitrateBps, 16_000_000))
+            .map { b -> bitrateRange?.clamp(b) ?: b }
+            .distinct()
+
+        val bitrateModeCandidates = listOf(
+            MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR,
+            MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR,
+            null
+        )
+        val fpsCandidates = listOf(30, 24)
+        val opRateCandidates = listOf<Int?>(null, 30)
+
+        for (bitrate in bitrateCandidates) {
+            for (bMode in bitrateModeCandidates) {
+                for (fps in fpsCandidates) {
+                    for (opRate in opRateCandidates) {
+                        if (testMediaCodecConfigureSurface(
+                                codecName = info.name,
+                                mime = mime,
+                                width = reqW,
+                                height = reqH,
+                                bitrate = bitrate,
+                                bitrateMode = bMode,
+                                operatingRate = opRate,
+                                fps = fps,
+                                colorFormat = colorFormat,
+                                useHdr10 = useHdr10,
+                                hdrProfile = hdrProfile
+                            )
+                        ) {
+                            return Probed4kConfig(
+                                codecName = info.name,
+                                mimeType = mime,
+                                isHardware = isHw,
+                                useHdr10 = useHdr10,
+                                width = reqW,
+                                height = reqH,
+                                bitrateBps = bitrate,
+                                bitrateMode = bMode,
+                                operatingRate = opRate,
+                                fps = fps,
+                                colorFormat = colorFormat,
+                                hdrProfile = hdrProfile
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        return null
     }
 
-    private suspend fun runTransformerAttempt(
+    private fun testMediaCodecConfigureSurface(
+        codecName: String,
+        mime: String,
+        width: Int,
+        height: Int,
+        bitrate: Int,
+        bitrateMode: Int?,
+        operatingRate: Int?,
+        fps: Int,
+        colorFormat: Int,
+        useHdr10: Boolean,
+        hdrProfile: Int?
+    ): Boolean {
+        var codec: MediaCodec? = null
+        return try {
+            val format = MediaFormat.createVideoFormat(mime, width, height).apply {
+                setInteger(MediaFormat.KEY_COLOR_FORMAT, colorFormat)
+                setInteger(MediaFormat.KEY_BIT_RATE, bitrate)
+                setInteger(MediaFormat.KEY_FRAME_RATE, fps)
+                setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
+                bitrateMode?.let { setInteger(MediaFormat.KEY_BITRATE_MODE, it) }
+                operatingRate?.let { setInteger(MediaFormat.KEY_OPERATING_RATE, it) }
+                if (useHdr10 && hdrProfile != null) {
+                    setInteger(MediaFormat.KEY_PROFILE, hdrProfile)
+                }
+            }
+            codec = MediaCodec.createByCodecName(codecName)
+            codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+            val surface = codec.createInputSurface()
+            surface.release()
+            true
+        } catch (_: Throwable) {
+            false
+        } finally {
+            runCatching { codec?.release() }
+        }
+    }
+
+    private suspend fun runDefaultFactoryAttempt(
         state: VideoEditState,
         sourceUri: Uri,
         outputFile: File,
@@ -473,9 +519,53 @@ class VideoExportEngine(private val context: Context) {
         allowFallback: Boolean,
         allowFormatFallback: Boolean,
         enableVbrOverride: Boolean,
-        encoderSelector: EncoderSelector,
-        clampedCodecInfo: MediaCodecInfo?,
         stagePrefix: String,
+        successNote: String = "",
+        onProgress: (Int, String, String) -> Unit
+    ): Result<TransformerAttemptOutcome> {
+        val videoMime = overrideVideoMime ?: state.codecPreset.mimeType
+        val targetBitrate = VideoSizeOptimizer.computeEffectiveVideoBitrateBps(state)
+        val encoderSettingsBuilder = VideoEncoderSettings.Builder()
+            .setBitrate(targetBitrate)
+            .setiFrameIntervalSeconds(1f)
+            .setEncoderPerformanceParameters(
+                VideoEncoderSettings.RATE_UNSET,
+                VideoEncoderSettings.RATE_UNSET
+            )
+
+        if (enableVbrOverride) {
+            encoderSettingsBuilder.setBitrateMode(MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR)
+        }
+
+        val encoderFactory = DefaultEncoderFactory.Builder(context)
+            .setVideoEncoderSelector(EncoderSelector.DEFAULT)
+            .setEnableFallback(allowFallback)
+            .setEnableFormatFallback(allowFormatFallback)
+            .setRequestedVideoEncoderSettings(encoderSettingsBuilder.build())
+            .build()
+
+        return runTransformerWithFactory(
+            state = state,
+            sourceUri = sourceUri,
+            outputFile = outputFile,
+            videoMime = videoMime,
+            forceSdrToneMap = forceSdrToneMap,
+            encoderFactory = encoderFactory,
+            stagePrefix = stagePrefix,
+            successNote = successNote,
+            onProgress = onProgress
+        )
+    }
+
+    private suspend fun runTransformerWithFactory(
+        state: VideoEditState,
+        sourceUri: Uri,
+        outputFile: File,
+        videoMime: String,
+        forceSdrToneMap: Boolean,
+        encoderFactory: Codec.EncoderFactory,
+        stagePrefix: String,
+        successNote: String = "",
         onProgress: (Int, String, String) -> Unit
     ): Result<TransformerAttemptOutcome> = suspendCancellableCoroutine { continuation ->
         mainHandler.post {
@@ -532,29 +622,6 @@ class VideoExportEngine(private val context: Context) {
 
             val composition = Composition.Builder(sequences)
                 .setHdrMode(hdrMode)
-                .build()
-
-            val videoMime = overrideVideoMime ?: state.codecPreset.mimeType
-            val rawTargetBitrate = VideoSizeOptimizer.computeEffectiveVideoBitrateBps(state)
-            val effectiveBitrate = clampedCodecInfo?.let { info ->
-                runCatching {
-                    EncoderUtil.getSupportedBitrateRange(info, videoMime).clamp(rawTargetBitrate)
-                }.getOrNull()
-            } ?: rawTargetBitrate
-
-            val encoderSettingsBuilder = VideoEncoderSettings.Builder()
-                .setBitrate(effectiveBitrate)
-                .setiFrameIntervalSeconds(3f)
-
-            if (enableVbrOverride) {
-                encoderSettingsBuilder.setBitrateMode(MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR)
-            }
-
-            val encoderFactory = DefaultEncoderFactory.Builder(context)
-                .setVideoEncoderSelector(encoderSelector)
-                .setEnableFallback(allowFallback)
-                .setEnableFormatFallback(allowFormatFallback)
-                .setRequestedVideoEncoderSettings(encoderSettingsBuilder.build())
                 .build()
 
             var completed = false
@@ -621,7 +688,8 @@ class VideoExportEngine(private val context: Context) {
                                         width = exportResult.width,
                                         height = exportResult.height,
                                         codecTag = outCodec,
-                                        isHdr10Bit = isHdrOut
+                                        isHdr10Bit = isHdrOut,
+                                        note = successNote
                                     )
                                 )
                             )
@@ -656,6 +724,45 @@ class VideoExportEngine(private val context: Context) {
                 }
             }
         }
+    }
+
+    private suspend fun finalizeExport(
+        state: VideoEditState,
+        tempFile: File,
+        attemptResult: Result<TransformerAttemptOutcome>,
+        onProgress: (Int, String, String) -> Unit
+    ): Result<VideoExportOutput> {
+        return attemptResult.fold(
+            onSuccess = { outcome ->
+                onProgress(97, "Salvare în Galerie (Movies/Video HDR+)...", "")
+                val outputSizeBytes = tempFile.length()
+                val fileName = buildOutputFileName(state, outcome.width, outcome.height, outcome.isHdr10Bit)
+                val savedUri = withContext(Dispatchers.IO) {
+                    saveMp4ToMediaStore(tempFile, fileName)
+                }
+                tempFile.delete()
+                if (savedUri != null) {
+                    Result.success(
+                        VideoExportOutput(
+                            uri = savedUri,
+                            fileName = fileName,
+                            fileSizeBytes = outputSizeBytes,
+                            actualWidth = outcome.width,
+                            actualHeight = outcome.height,
+                            actualCodecTag = outcome.codecTag,
+                            isHdr10Bit = outcome.isHdr10Bit,
+                            resolutionNote = outcome.note
+                        )
+                    )
+                } else {
+                    Result.failure(IllegalStateException("Nu s-a putut salva fișierul în galerie."))
+                }
+            },
+            onFailure = { error ->
+                tempFile.delete()
+                Result.failure(error)
+            }
+        )
     }
 
     /**
