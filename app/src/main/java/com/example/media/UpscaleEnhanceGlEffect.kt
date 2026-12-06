@@ -15,7 +15,7 @@ import kotlin.math.abs
 /**
  * Single-pass GPU GLSL shader that fuses:
  * 1) Contrast-adaptive 4K detail sharpening & deblock/denoise (optional)
- * 2) HDR+ dynamic range tone-mapping (shadow detail lift + highlight rolloff + selective vibrance)
+ * 2) HDR+ dynamic range tone-mapping (clean shadow detail recovery + highlight rolloff + selective vibrance)
  * 3) Brightness, contrast, saturation, and RGB white balance
  * Uses `highp` fragment precision and HDR-linear-safe pivots when `useHdr == true` (10-bit PQ/HLG).
  */
@@ -183,18 +183,23 @@ private class UpscaleEnhanceShaderProgram(
                     rgb = clamp(denoised + detail * uSharpness, localMin - 0.04, localMax + 0.04);
                 }
 
-                // HDR+ adaptive tone curve (shadow detail lift + highlight rolloff + selective vibrance)
+                // HDR+ adaptive tone curve: lifts dark shadows cleanly, preserves highlights, and boosts mid-tone punch
                 if (uHdrPop > 0.01) {
                     float lumaWeights = dot(rgb, vec3(0.2627, 0.6780, 0.0593));
                     if (uIsHdrInput < 0.5) {
-                        float shadowBoost = (1.0 - smoothstep(0.04, 0.45, lumaWeights)) * (0.14 * uHdrPop);
-                        float midContrast = 1.0 + 0.22 * uHdrPop;
-                        vec3 curved = clamp((rgb - 0.48) * midContrast + 0.48, 0.0, 1.25);
-                        curved = curved + vec3(shadowBoost) * (curved + 0.08);
-                        // Soft HDR highlight rolloff so clouds/sky retain crisp detail without clipping
-                        rgb = curved / (vec3(1.0) + max(curved - 0.85, vec3(0.0)) * (0.45 * uHdrPop));
+                        // Smooth toe-preserving shadow lift: boosts dark detail (0.04..0.38) while keeping 0.0 pure black
+                        float shadowBand = smoothstep(0.01, 0.10, lumaWeights) * (1.0 - smoothstep(0.18, 0.58, lumaWeights));
+                        float shadowGain = 1.0 + (0.42 * uHdrPop) * shadowBand;
+                        rgb = rgb * shadowGain;
+
+                        // Highlight compression + crisp mid-tone punch
+                        float punch = 1.0 + 0.18 * uHdrPop;
+                        vec3 curved = clamp((rgb - 0.45) * punch + 0.45, 0.0, 1.35);
+                        rgb = curved / (vec3(1.0) + max(curved - 0.82, vec3(0.0)) * (0.48 * uHdrPop));
                     } else {
-                        // Linear 10-bit HDR10/HLG space: gentle mid-tone micro-contrast preserving >1.0 peak nits
+                        // Linear 10-bit HDR10/HLG space: gentle shadow lift + micro-contrast preserving >1.0 peak nits
+                        float hdrShadowBand = (1.0 - smoothstep(0.02, 0.25, lumaWeights));
+                        rgb = rgb * (1.0 + 0.22 * uHdrPop * hdrShadowBand);
                         rgb = max((rgb - 0.18) * (1.0 + 0.14 * uHdrPop) + 0.18, vec3(0.0));
                     }
                     // Selective vibrance: subtly enriches muted colors while protecting saturated skin/sky
