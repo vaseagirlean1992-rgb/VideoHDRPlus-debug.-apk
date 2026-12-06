@@ -1,4 +1,6 @@
 import com.google.gms.googleservices.GoogleServicesPlugin.MissingGoogleServicesStrategy
+import org.gradle.api.provider.ValueSource
+import org.gradle.api.provider.ValueSourceParameters
 
 plugins {
   alias(libs.plugins.android.application)
@@ -9,6 +11,11 @@ plugins {
   alias(libs.plugins.kotlin.serialization)
 }
 
+abstract class BuildStepValueSource : ValueSource<Int, ValueSourceParameters.None> {
+  override fun obtain(): Int =
+    ((System.currentTimeMillis() / 10_000L) - 179_610_000L).toInt().coerceAtLeast(1)
+}
+
 android {
   namespace = "com.example"
   compileSdk { version = release(36) { minorApiLevel = 1 } }
@@ -17,8 +24,8 @@ android {
     applicationId = "com.aistudio.videohdrplus.krmxvp"
     minSdk = 24
     targetSdk = 36
-    val ciRunNumber = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull()
-    val buildStep = ((System.currentTimeMillis() / 10_000L) - 179_610_000L).toInt().coerceAtLeast(1)
+    val ciRunNumber = providers.environmentVariable("GITHUB_RUN_NUMBER").orNull?.toIntOrNull()
+    val buildStep = providers.of(BuildStepValueSource::class.java) {}.get()
     versionCode = 10_000 + buildStep
     versionName = if (ciRunNumber != null) "1.0.$ciRunNumber" else "1.0.$buildStep"
 

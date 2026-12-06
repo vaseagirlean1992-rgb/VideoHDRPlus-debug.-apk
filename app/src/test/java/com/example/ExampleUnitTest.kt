@@ -7,6 +7,7 @@ import com.example.media.PhotoRestorationEngine
 import com.example.media.ProtectedEllipse
 import com.example.media.SpatialMasteringAudioProcessor
 import com.example.media.VideoEffectsFactory
+import com.example.media.VideoExportEngine
 import com.example.media.VideoSizeOptimizer
 import com.example.model.AudioBitratePreset
 import com.example.model.AudioEditState
@@ -19,6 +20,7 @@ import com.example.model.HealSpot
 import com.example.model.PhotoEditState
 import com.example.model.PhotoResolutionPreset
 import com.example.model.UpscaleMode
+import com.example.model.VideoAspectPreset
 import com.example.model.VideoCodecPreset
 import com.example.model.VideoEditState
 import com.example.model.VideoResolutionPreset
@@ -331,5 +333,27 @@ class ExampleUnitTest {
             }
         }
         assertTrue("Encoded MP3 stream must contain valid MPEG frame sync header", foundSync)
+    }
+
+    @Test
+    fun videoExportEngine_computesExpected4kOutputDimensions() {
+        val landscape4k = VideoEditState(
+            sourceWidth = 1920,
+            sourceHeight = 1080,
+            resolutionPreset = VideoResolutionPreset.UHD_4K,
+            aspectPreset = VideoAspectPreset.ORIGINAL
+        )
+        assertEquals(3840 to 2160, VideoExportEngine.computeExpectedOutputSize(landscape4k))
+
+        val portrait4k = VideoEditState(
+            sourceWidth = 1080,
+            sourceHeight = 1920,
+            resolutionPreset = VideoResolutionPreset.UHD_4K,
+            aspectPreset = VideoAspectPreset.ORIGINAL
+        )
+        assertEquals(2160 to 3840, VideoExportEngine.computeExpectedOutputSize(portrait4k))
+
+        val square4k = landscape4k.copy(aspectPreset = VideoAspectPreset.SQUARE_1_1)
+        assertEquals(2160 to 2160, VideoExportEngine.computeExpectedOutputSize(square4k))
     }
 }
