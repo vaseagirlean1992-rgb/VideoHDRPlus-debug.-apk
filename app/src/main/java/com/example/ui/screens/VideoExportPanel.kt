@@ -33,6 +33,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.media.VideoSizeOptimizer
+import com.example.model.DeviceCapabilities
 import com.example.model.FileSizeTargetPreset
 import com.example.model.HdrExportMode
 import com.example.model.UpscaleMode
@@ -56,10 +57,12 @@ import kotlin.math.roundToInt
 @Composable
 fun VideoExportConfigPanel(
     state: VideoEditState,
+    capabilities: DeviceCapabilities = DeviceCapabilities(),
     onUpdateState: ((VideoEditState) -> VideoEditState) -> Unit,
     onSetUpscaleMode: (UpscaleMode) -> Unit,
     onExport: () -> Unit
 ) {
+    val isHardwareCappedBelow4k = !capabilities.supports4kHevcEncode && capabilities.maxHardwareVideoWidth < 3840
     val estimatedBytes = VideoSizeOptimizer.estimateOutputSizeBytes(state)
     val effectiveVideoBps = VideoSizeOptimizer.computeEffectiveVideoBitrateBps(state)
     val effectiveMbps = effectiveVideoBps / 1_000_000.0
@@ -71,7 +74,12 @@ fun VideoExportConfigPanel(
         horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         Icon(Icons.Rounded.HdrOn, contentDescription = null, tint = HdrAmber)
-        Text("Upscale 3840×2160p & Export 4K HDR", style = MaterialTheme.typography.titleMedium)
+        val headerTitle = if (isHardwareCappedBelow4k) {
+            "Upscale ${capabilities.maxHardwareVideoWidth}×${capabilities.maxHardwareVideoHeight}p (Limită Hardware) & HDR+"
+        } else {
+            "Upscale 3840×2160p & Export 4K HDR"
+        }
+        Text(headerTitle, style = MaterialTheme.typography.titleMedium)
     }
 
     Text("Mod Procesare (Automat / Manual)", style = MaterialTheme.typography.titleSmall)
@@ -228,15 +236,27 @@ fun VideoExportConfigPanel(
         }
     }
 
-    Text("Rezoluție Ieșire", style = MaterialTheme.typography.titleSmall)
+    val resSectionTitle = if (isHardwareCappedBelow4k) {
+        "Rezoluție Ieșire (Limită telefon: ${capabilities.maxHardwareVideoWidth}×${capabilities.maxHardwareVideoHeight}p)"
+    } else {
+        "Rezoluție Ieșire"
+    }
+    Text(resSectionTitle, style = MaterialTheme.typography.titleSmall)
     FlowRow(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
         modifier = Modifier.fillMaxWidth()
     ) {
         VideoResolutionPreset.entries.forEach { res ->
+            val pillLabel = when {
+                isHardwareCappedBelow4k && res == VideoResolutionPreset.QHD_2K ->
+                    "2K QHD (2560×1440p · Max HW)"
+                isHardwareCappedBelow4k && res == VideoResolutionPreset.UHD_4K ->
+                    "4K UHD (Limită HW → 2K)"
+                else -> res.label
+            }
             SelectablePill(
-                label = res.label,
+                label = pillLabel,
                 selected = state.resolutionPreset == res,
                 onClick = {
                     onUpdateState {

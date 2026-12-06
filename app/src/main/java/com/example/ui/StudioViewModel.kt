@@ -105,12 +105,23 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     private val _isBusy = MutableStateFlow(false)
     val isBusy: StateFlow<Boolean> = _isBusy.asStateFlow()
 
+    private var capabilitiesLoaded = false
+
     init {
         viewModelScope.launch {
-            _deviceCapabilities.value = MediaInspector.queryDeviceCapabilities(appContext)
+            ensureCapabilities()
         }
         VideoEffectsFactory.configureAudioProcessor(liveAudioProcessor, _videoState.value)
         VideoEffectsFactory.configureAudioProcessor(liveStudioAudioProcessor, _audioState.value)
+    }
+
+    private suspend fun ensureCapabilities(): DeviceCapabilities {
+        if (!capabilitiesLoaded) {
+            val caps = MediaInspector.queryDeviceCapabilities(appContext)
+            _deviceCapabilities.value = caps
+            capabilitiesLoaded = true
+        }
+        return _deviceCapabilities.value
     }
 
     private var pendingForceUnder2Gb = false
@@ -124,9 +135,14 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         pendingForceUnder2Gb = false
         viewModelScope.launch {
             _isBusy.value = true
+            val caps = ensureCapabilities()
             val info = MediaInspector.inspectUri(appContext, uri)
             _videoInfo.value = info
-            val autoState = buildAutoUpscaledVideoState(info, forceUnder2Gb = forceUnder2Gb)
+            val autoState = buildAutoUpscaledVideoState(
+                info = info,
+                capabilities = caps,
+                forceUnder2Gb = forceUnder2Gb
+            )
             _videoState.value = autoState
             VideoEffectsFactory.configureAudioProcessor(liveAudioProcessor, autoState)
             _isBusy.value = false
@@ -135,6 +151,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
     private fun buildAutoUpscaledVideoState(
         info: InspectedMediaInfo,
+        capabilities: DeviceCapabilities = _deviceCapabilities.value,
         forceUnder2Gb: Boolean = false
     ): VideoEditState {
         val minDim = minOf(info.width, info.height).takeIf { it > 0 } ?: 480
@@ -155,6 +172,13 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         val hdrPop = if (isLowRes) 0.45f else 0.35f
         val contrast = 0f
         val saturation = 0f
+        val targetResolution = when {
+            capabilities.supports4kHevcEncode || capabilities.maxHardwareVideoWidth >= 3840 ->
+                VideoResolutionPreset.UHD_4K
+            capabilities.maxHardwareVideoWidth >= 2560 ->
+                VideoResolutionPreset.QHD_2K
+            else -> VideoResolutionPreset.FHD_1080
+        }
         val bitrate = VideoSizeOptimizer.computeSmartTargetBitrateMbps(
             sourceFileSizeBytes = info.fileSizeBytes,
             durationMs = info.durationMs,
@@ -162,7 +186,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             sourceHeight = info.height,
             frameRate = info.frameRate,
             sourceVideoCodec = info.videoCodec,
-            resolutionPreset = VideoResolutionPreset.UHD_4K,
+            resolutionPreset = targetResolution,
             codecPreset = VideoCodecPreset.HEVC_H265
         )
         val isLongMovie = info.durationMs >= 600_000L
@@ -189,19 +213,33 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             saturation = saturation,
             hdrPopGain = hdrPop,
             lutPreset = ColorLutPreset.NATURAL,
-            resolutionPreset = VideoResolutionPreset.UHD_4K,
+            resolutionPreset = targetResolution,
             codecPreset = VideoCodecPreset.HEVC_H265,
             hdrExportMode = HdrExportMode.KEEP_HDR
         )
 
         val resLabel = if (info.width > 0 && info.height > 0) "${info.width}×${info.height}p" else "SD"
         val estSize = formatFileSize(VideoSizeOptimizer.estimateOutputSizeBytes(baseState))
+        val targetTag = when (targetResolution) {
+            VideoResolutionPreset.UHD_4K -> "3840×2160p"
+            VideoResolutionPreset.QHD_2K -> "2560×1440p"
+            VideoResolutionPreset.FHD_1080 -> "1920×1080p"
+            else -> targetResolution.label
+        }
+        val targetShortName = when (targetResolution) {
+            VideoResolutionPreset.UHD_4K -> "4K UHD"
+            VideoResolutionPreset.QHD_2K -> "2K QHD"
+            VideoResolutionPreset.FHD_1080 -> "Full HD"
+            else -> targetResolution.label
+        }
         val summary = if (isLarge4Gb) {
             val srcSize = if (info.fileSizeBytes > 0L) formatFileSize(info.fileSizeBytes) else "4+ GB"
             val qScore = VideoSizeOptimizer.computePerceptualQualityScore(baseState)
-            "Automat ($srcSize → ~$estSize): 4K UHD HEVC VBR · Calitate vizuală ~$qScore% · Atmos"
+            "Automat ($srcSize → ~$estSize): $targetShortName HEVC VBR · Calitate vizuală ~$qScore% · Atmos"
+        } else if (targetResolution != VideoResolutionPreset.UHD_4K) {
+            "Automat (Limită telefon $targetShortName): $resLabel → ${targetTag} HEVC · Smart ${bitrate} Mbps (~$estSize) · Atmos"
         } else {
-            "Automat: $resLabel → 3840×2160p HEVC · Smart ${bitrate} Mbps (~$estSize) · Atmos"
+            "Automat: $resLabel → ${targetTag} HEVC · Smart ${bitrate} Mbps (~$estSize) · Atmos"
         }
 
         return baseState.copy(autoUpscaleSummary = summary)
@@ -212,7 +250,11 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         if (mode == UpscaleMode.AUTO && info != null) {
             val current = _videoState.value
             val keepUnder2Gb = current.fileSizeTargetPreset == FileSizeTargetPreset.UNDER_2GB
-            val auto = buildAutoUpscaledVideoState(info, forceUnder2Gb = keepUnder2Gb).copy(
+            val auto = buildAutoUpscaledVideoState(
+                info = info,
+                capabilities = _deviceCapabilities.value,
+                forceUnder2Gb = keepUnder2Gb
+            ).copy(
                 trimStartMs = current.trimStartMs,
                 trimEndMs = current.trimEndMs,
                 audioOverlayUri = current.audioOverlayUri,
@@ -430,7 +472,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     fun resetVideoEdits() {
         val info = _videoInfo.value
         if (info != null) {
-            val auto = buildAutoUpscaledVideoState(info)
+            val auto = buildAutoUpscaledVideoState(info, capabilities = _deviceCapabilities.value)
             _videoState.value = auto
             VideoEffectsFactory.configureAudioProcessor(liveAudioProcessor, auto)
         } else {
@@ -452,7 +494,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         if (current.sourceUri == null) return
         activeExportJob?.cancel()
         activeExportJob = viewModelScope.launch {
-            _exportState.value = ExportUiState.Processing(0, "Pregătire export 4K HDR...", "")
+            _exportState.value = ExportUiState.Processing(0, "Pregătire export ${current.resolutionPreset.label}...", "")
             val result = exportEngine.exportVideo(current) { pct, stage, eta ->
                 _exportState.value = ExportUiState.Processing(pct, stage, eta)
             }

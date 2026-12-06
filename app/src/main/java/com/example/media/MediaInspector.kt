@@ -28,13 +28,40 @@ object MediaInspector {
         var supports4kHevc = false
         var supportsHdr10 = false
         var supportsAv1 = false
+        var maxHwW = 0
+        var maxHwH = 0
 
         for (info in codecs) {
             if (!info.isEncoder) continue
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && info.isAlias) continue
+            val isHw = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                info.isHardwareAccelerated
+            } else {
+                !info.name.startsWith("OMX.google.", ignoreCase = true) &&
+                    !info.name.startsWith("c2.android.", ignoreCase = true)
+            }
             for (type in info.supportedTypes) {
+                if (!type.startsWith("video/", ignoreCase = true)) continue
+                val caps = runCatching { info.getCapabilitiesForType(type) }.getOrNull() ?: continue
+                val videoCaps = caps.videoCapabilities
+                if (isHw && videoCaps != null) {
+                    val (w, h) = when {
+                        videoCaps.isSizeSupported(3840, 2160) -> 3840 to 2160
+                        videoCaps.isSizeSupported(2560, 1440) -> 2560 to 1440
+                        videoCaps.isSizeSupported(1920, 1080) -> 1920 to 1080
+                        videoCaps.isSizeSupported(1280, 720) -> 1280 to 720
+                        else -> {
+                            val uw = videoCaps.supportedWidths.upper
+                            val uh = videoCaps.getSupportedHeightsFor(uw).upper
+                            uw to uh
+                        }
+                    }
+                    if (w * h > maxHwW * maxHwH) {
+                        maxHwW = w
+                        maxHwH = h
+                    }
+                }
                 if (type.equals(MediaFormat.MIMETYPE_VIDEO_HEVC, ignoreCase = true)) {
-                    val caps = runCatching { info.getCapabilitiesForType(type) }.getOrNull() ?: continue
-                    val videoCaps = caps.videoCapabilities
                     if (videoCaps != null && videoCaps.isSizeSupported(3840, 2160)) {
                         supports4kHevc = true
                     }
@@ -81,7 +108,9 @@ object MediaInspector {
             supportsUltraHdrGainmap = Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE,
             spatialAudioAvailable = spatialAvailable,
             spatialAudioEnabled = spatialEnabled,
-            hdrDisplaySupported = hdrDisplay
+            hdrDisplaySupported = hdrDisplay,
+            maxHardwareVideoWidth = if (maxHwW > 0) maxHwW else 1920,
+            maxHardwareVideoHeight = if (maxHwH > 0) maxHwH else 1080
         )
     }
 

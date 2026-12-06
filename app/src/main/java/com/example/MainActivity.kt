@@ -383,6 +383,7 @@ fun VideoHdrPlusApp(
                         VideoEditorScreen(
                             state = videoState,
                             info = videoInfo,
+                            capabilities = capabilities,
                             audioProcessor = viewModel.liveAudioProcessor,
                             isExporting = exportState is com.example.model.ExportUiState.Processing,
                             onPickVideoGallery = {

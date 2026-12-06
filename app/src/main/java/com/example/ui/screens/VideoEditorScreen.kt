@@ -80,6 +80,7 @@ import com.example.media.VideoEffectsFactory
 import com.example.media.VideoSizeOptimizer
 import com.example.model.AudioSpatialPreset
 import com.example.model.ColorLutPreset
+import com.example.model.DeviceCapabilities
 import com.example.model.FileSizeTargetPreset
 import com.example.model.InspectedMediaInfo
 import com.example.model.UpscaleMode
@@ -103,6 +104,7 @@ import kotlinx.coroutines.delay
 fun VideoEditorScreen(
     state: VideoEditState,
     info: InspectedMediaInfo?,
+    capabilities: DeviceCapabilities = DeviceCapabilities(),
     audioProcessor: SpatialMasteringAudioProcessor,
     isExporting: Boolean,
     onPickVideoGallery: () -> Unit,
@@ -474,7 +476,8 @@ fun VideoEditorScreen(
                 }
             }
 
-            val tabs = listOf("Culoare & 4K", "Cadru & Trim", "Dolby Atmos", "Export 4K")
+            val maxTier = if (capabilities.supports4kHevcEncode || capabilities.maxHardwareVideoWidth >= 3840) "4K" else "2K"
+            val tabs = listOf("Culoare & HDR", "Cadru & Trim", "Dolby Atmos", "Export $maxTier")
             TabRow(
                 selectedTabIndex = selectedTab,
                 containerColor = StudioSurface,
@@ -520,7 +523,7 @@ fun VideoEditorScreen(
                         onPickAudioTrack = onPickAudioTrack,
                         onClearAudioTrack = onClearAudioTrack
                     )
-                    else -> VideoExportConfigPanel(state, onUpdateState, onSetUpscaleMode, onExport)
+                    else -> VideoExportConfigPanel(state, capabilities, onUpdateState, onSetUpscaleMode, onExport)
                 }
             }
         }

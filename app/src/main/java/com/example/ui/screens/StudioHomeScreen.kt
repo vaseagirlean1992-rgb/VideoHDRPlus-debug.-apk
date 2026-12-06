@@ -248,6 +248,13 @@ fun StudioHomeScreen(
                 ) {
                     item {
                         CapabilityChip(
+                            label = "Max Video HW: ${capabilities.maxHardwareVideoWidth}×${capabilities.maxHardwareVideoHeight}p",
+                            active = true,
+                            accent = EmeraldOk
+                        )
+                    }
+                    item {
+                        CapabilityChip(
                             label = "HEVC 4K",
                             active = capabilities.supports4kHevcEncode,
                             accent = HdrAmber

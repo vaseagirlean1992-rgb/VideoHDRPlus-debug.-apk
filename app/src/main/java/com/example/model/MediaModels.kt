@@ -28,6 +28,7 @@ enum class VideoResolutionPreset(
     val targetHeight: Int?
 ) {
     UHD_4K("4K UHD (3840×2160p)", 3840, 2160),
+    QHD_2K("2K QHD (2560×1440p)", 2560, 1440),
     FHD_1080("Full HD (1920×1080p)", 1920, 1080),
     HD_720("HD (1280×720p)", 1280, 720),
     ORIGINAL("Rezoluție Nativă", null, null)
@@ -288,7 +289,9 @@ data class DeviceCapabilities(
     val supportsUltraHdrGainmap: Boolean = false,
     val spatialAudioAvailable: Boolean = false,
     val spatialAudioEnabled: Boolean = false,
-    val hdrDisplaySupported: Boolean = false
+    val hdrDisplaySupported: Boolean = false,
+    val maxHardwareVideoWidth: Int = 3840,
+    val maxHardwareVideoHeight: Int = 2160
 )
 
 sealed interface ExportUiState {

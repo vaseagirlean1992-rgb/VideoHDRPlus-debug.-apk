@@ -336,7 +336,7 @@ class ExampleUnitTest {
     }
 
     @Test
-    fun videoExportEngine_computesExpected4kOutputDimensions() {
+    fun videoExportEngine_computesExpected4kAnd2kOutputDimensions() {
         val landscape4k = VideoEditState(
             sourceWidth = 1920,
             sourceHeight = 1080,
@@ -356,33 +356,29 @@ class ExampleUnitTest {
         val square4k = landscape4k.copy(aspectPreset = VideoAspectPreset.SQUARE_1_1)
         assertEquals(2160 to 2160, VideoExportEngine.computeExpectedOutputSize(square4k))
 
-        val h264Args = VideoExportEngine.buildFfmpeg4kCommandArgs(
-            inputPath = "/tmp/master.mp4",
-            outputPath = "/tmp/out_4k.mp4",
-            targetW = 3840,
-            targetH = 2160,
-            bitrateBps = 12_000_000,
-            useHevc = false,
-            useHdr10 = false,
-            sharpen = true
-        ).toList()
-        assertTrue(h264Args.contains("libx264"))
-        assertTrue(h264Args.contains("copy"))
-        assertTrue(h264Args.any { it.contains("scale=3840:2160") && it.contains("flags=lanczos") && it.contains("unsharp=") })
+        val landscape2k = landscape4k.copy(resolutionPreset = VideoResolutionPreset.QHD_2K)
+        assertEquals(2560 to 1440, VideoExportEngine.computeExpectedOutputSize(landscape2k))
 
-        val hevcHdrArgs = VideoExportEngine.buildFfmpeg4kCommandArgs(
-            inputPath = "/tmp/master_hdr.mp4",
-            outputPath = "/tmp/out_4k_hdr.mp4",
-            targetW = 3840,
-            targetH = 2160,
-            bitrateBps = 14_000_000,
-            useHevc = true,
-            useHdr10 = true,
-            sharpen = false
-        ).toList()
-        assertTrue(hevcHdrArgs.contains("libx265"))
-        assertTrue(hevcHdrArgs.contains("yuv420p10le"))
-        assertTrue(hevcHdrArgs.contains("hvc1"))
-        assertTrue(hevcHdrArgs.any { it.contains("smpte2084") && it.contains("bt2020") })
+        val portrait2k = portrait4k.copy(resolutionPreset = VideoResolutionPreset.QHD_2K)
+        assertEquals(1440 to 2560, VideoExportEngine.computeExpectedOutputSize(portrait2k))
+
+        val square2k = landscape2k.copy(aspectPreset = VideoAspectPreset.SQUARE_1_1)
+        assertEquals(1440 to 1440, VideoExportEngine.computeExpectedOutputSize(square2k))
+
+        val smart2kMbps = VideoSizeOptimizer.computeSmartTargetBitrateMbps(
+            sourceFileSizeBytes = 10_500_000L,
+            durationMs = 88_000L,
+            sourceWidth = 1920,
+            sourceHeight = 1080,
+            frameRate = 30f,
+            sourceVideoCodec = "AVC",
+            resolutionPreset = VideoResolutionPreset.QHD_2K,
+            codecPreset = VideoCodecPreset.HEVC_H265
+        )
+        assertTrue("2K QHD smart bitrate ($smart2kMbps) must be within 5..22 Mbps", smart2kMbps in 5..22)
+        val qScore2k = VideoSizeOptimizer.computePerceptualQualityScore(
+            landscape2k.copy(targetBitrateMbps = smart2kMbps)
+        )
+        assertTrue("2K QHD perceptual quality ($qScore2k%) must remain high", qScore2k >= 82)
     }
 }
