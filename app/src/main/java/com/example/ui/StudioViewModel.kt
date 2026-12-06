@@ -151,7 +151,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             isMediumHd -> 0.18f
             else -> 0.10f
         }
-        val hdrPop = if (isLowRes) 0.12f else 0.08f
+        val hdrPop = if (isLowRes) 0.45f else 0.35f
         val contrast = 0f
         val saturation = 0f
         val bitrate = VideoSizeOptimizer.computeSmartTargetBitrateMbps(
@@ -456,7 +456,13 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             }
             result.onSuccess { output ->
                 val sizeLabel = if (output.fileSizeBytes > 0L) " · ${formatFileSize(output.fileSizeBytes)}" else ""
-                val summary = "${current.resolutionPreset.label} · ${current.codecPreset.shortTag}$sizeLabel · ${current.audioPreset.badge}"
+                val resLabel = if (output.actualWidth > 0 && output.actualHeight > 0) {
+                    "${output.actualWidth}×${output.actualHeight}p"
+                } else {
+                    current.resolutionPreset.label
+                }
+                val hdrLabel = if (output.isHdr10Bit) "10-bit HDR" else if (current.hdrPopGain > 0.1f) "HDR+" else "SDR"
+                val summary = "$resLabel · ${output.actualCodecTag} $hdrLabel$sizeLabel · ${current.audioPreset.badge}"
                 _exportState.value = ExportUiState.Success(
                     outputUri = output.uri,
                     fileName = output.fileName,
@@ -469,8 +475,8 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                         title = output.fileName,
                         uriString = output.uri.toString(),
                         kind = MediaKind.VIDEO.name,
-                        badge = "${current.codecPreset.shortTag} · ${current.audioPreset.badge}",
-                        resolutionLabel = "${current.resolutionPreset.label}$sizeLabel",
+                        badge = "${output.actualCodecTag} $hdrLabel · ${current.audioPreset.badge}",
+                        resolutionLabel = "$resLabel$sizeLabel",
                         timestampMs = System.currentTimeMillis()
                     )
                 )
@@ -503,7 +509,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     private fun buildAutoMasteredAudioState(info: InspectedMediaInfo): AudioEditState {
         val srcKbps = (info.audioBitrateBps / 1000).coerceAtLeast(0)
         val isLowBitrate = srcKbps in 1..192
-        val targetBitrate = if (srcKbps >= 320) AudioBitratePreset.KBPS_512 else AudioBitratePreset.KBPS_320
+        val targetBitrate = AudioBitratePreset.KBPS_320
         val sampleRatePreset = if (info.audioSampleRateHz >= 88200) {
             AudioSampleRatePreset.SR_96000
         } else {
@@ -513,7 +519,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         val hiResStrength = if (isLowBitrate) 0.78f else 0.42f
         val preset = AudioSpatialPreset.DOLBY_ATMOS_SURROUND
         val srcBitrateTxt = if (srcKbps > 0) "$srcKbps kbps" else info.audioCodec
-        val summary = "Automat ($srcBitrateTxt → ${targetBitrate.label}): Dolby Atmos 3D · Curățare Zgomot ${(nrStrength * 100).toInt()}% · Hi-Res"
+        val summary = "Automat ($srcBitrateTxt → MP3 320 kbps Dolby Atmos): Atmos 3D · Zgomot -${(nrStrength * 100).toInt()}% · Hi-Res"
 
         return AudioEditState(
             sourceUri = info.uri,
@@ -529,7 +535,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             upscaleMode = UpscaleMode.AUTO,
             autoSummary = summary,
             audioPreset = preset,
-            exportFormat = AudioExportFormat.M4A_AAC,
+            exportFormat = AudioExportFormat.MP3_ATMOS,
             bitratePreset = targetBitrate,
             sampleRatePreset = sampleRatePreset,
             noiseReductionStrength = nrStrength,

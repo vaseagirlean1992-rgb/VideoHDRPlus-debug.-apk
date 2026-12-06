@@ -18,6 +18,7 @@ import androidx.media3.common.util.UnstableApi
 import com.example.model.AudioBitratePreset
 import com.example.model.AudioEditState
 import com.example.model.AudioExportFormat
+import java.io.BufferedOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.io.RandomAccessFile
@@ -74,12 +75,14 @@ class AudioExportEngine(private val context: Context) {
 
         val targetSampleRate = when (resolvedFormat) {
             AudioExportFormat.OGG_OPUS -> 48_000
+            AudioExportFormat.MP3_ATMOS,
             AudioExportFormat.M4A_AAC -> state.sampleRatePreset.hz.coerceAtMost(48_000)
             AudioExportFormat.WAV_LOSSLESS -> state.sampleRatePreset.hz
         }
 
         val targetBitrateBps = when (resolvedFormat) {
             AudioExportFormat.WAV_LOSSLESS -> targetSampleRate * 2 * 16
+            AudioExportFormat.MP3_ATMOS -> 320_000
             AudioExportFormat.M4A_AAC -> if (state.bitratePreset == AudioBitratePreset.LOSSLESS) 512_000 else state.bitratePreset.bps
             AudioExportFormat.OGG_OPUS -> if (state.bitratePreset == AudioBitratePreset.LOSSLESS) 512_000 else state.bitratePreset.bps
         }
@@ -135,6 +138,8 @@ class AudioExportEngine(private val context: Context) {
         var encoder: MediaCodec? = null
         var muxer: MediaMuxer? = null
         var wavFile: RandomAccessFile? = null
+        var mp3Out: BufferedOutputStream? = null
+        var mp3Encoder: Mp3AtmosEncoder? = null
 
         try {
             extractor.setDataSource(context, sourceUri, null)
@@ -194,35 +199,48 @@ class AudioExportEngine(private val context: Context) {
             var muxerStarted = false
             var writtenDataBytes = 0L
 
-            if (format == AudioExportFormat.WAV_LOSSLESS) {
-                wavFile = RandomAccessFile(outputFile, "rw")
-                wavFile.write(ByteArray(44)) // Placeholder RIFF header
-            } else {
-                val encMime = if (format == AudioExportFormat.OGG_OPUS) {
-                    MediaFormat.MIMETYPE_AUDIO_OPUS
-                } else {
-                    MediaFormat.MIMETYPE_AUDIO_AAC
+            when (format) {
+                AudioExportFormat.WAV_LOSSLESS -> {
+                    wavFile = RandomAccessFile(outputFile, "rw")
+                    wavFile.write(ByteArray(44)) // Placeholder RIFF header
                 }
-                val encFormat = MediaFormat.createAudioFormat(encMime, targetSampleRate, outChannels).apply {
-                    setInteger(MediaFormat.KEY_BIT_RATE, targetBitrateBps)
-                    setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 16384)
-                    if (encMime == MediaFormat.MIMETYPE_AUDIO_AAC) {
-                        setInteger(
-                            MediaFormat.KEY_AAC_PROFILE,
-                            MediaCodecInfo.CodecProfileLevel.AACObjectLC
-                        )
+                AudioExportFormat.MP3_ATMOS -> {
+                    mp3Out = BufferedOutputStream(FileOutputStream(outputFile), 32_768)
+                    mp3Encoder = Mp3AtmosEncoder(
+                        sampleRateHz = targetSampleRate,
+                        bitrateKbps = (targetBitrateBps / 1000).coerceIn(128, 320),
+                        channels = outChannels,
+                        quality = 2
+                    )
+                }
+                AudioExportFormat.M4A_AAC,
+                AudioExportFormat.OGG_OPUS -> {
+                    val encMime = if (format == AudioExportFormat.OGG_OPUS) {
+                        MediaFormat.MIMETYPE_AUDIO_OPUS
+                    } else {
+                        MediaFormat.MIMETYPE_AUDIO_AAC
                     }
-                }
-                encoder = MediaCodec.createEncoderByType(encMime)
-                encoder.configure(encFormat, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
-                encoder.start()
+                    val encFormat = MediaFormat.createAudioFormat(encMime, targetSampleRate, outChannels).apply {
+                        setInteger(MediaFormat.KEY_BIT_RATE, targetBitrateBps)
+                        setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 16384)
+                        if (encMime == MediaFormat.MIMETYPE_AUDIO_AAC) {
+                            setInteger(
+                                MediaFormat.KEY_AAC_PROFILE,
+                                MediaCodecInfo.CodecProfileLevel.AACObjectLC
+                            )
+                        }
+                    }
+                    encoder = MediaCodec.createEncoderByType(encMime)
+                    encoder.configure(encFormat, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+                    encoder.start()
 
-                val muxFormat = if (format == AudioExportFormat.OGG_OPUS && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    MediaMuxer.OutputFormat.MUXER_OUTPUT_OGG
-                } else {
-                    MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4
+                    val muxFormat = if (format == AudioExportFormat.OGG_OPUS && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        MediaMuxer.OutputFormat.MUXER_OUTPUT_OGG
+                    } else {
+                        MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4
+                    }
+                    muxer = MediaMuxer(outputFile.absolutePath, muxFormat)
                 }
-                muxer = MediaMuxer(outputFile.absolutePath, muxFormat)
             }
 
             val decInfo = MediaCodec.BufferInfo()
@@ -308,6 +326,9 @@ class AudioExportEngine(private val context: Context) {
                                     wavFile.write(byteOut, 0, neededBytes)
                                     writtenDataBytes += neededBytes
                                     outSampleIndex += framesProduced
+                                } else if (mp3Encoder != null && mp3Out != null) {
+                                    mp3Encoder.encodePcm16(resampledStereo, resampledStereo.size, mp3Out)
+                                    outSampleIndex += framesProduced
                                 } else if (encoder != null) {
                                     outSampleIndex = feedPcmToEncoder(
                                         encoder = encoder,
@@ -330,7 +351,7 @@ class AudioExportEngine(private val context: Context) {
                             decoder.releaseOutputBuffer(outIdx, false)
                             if ((decInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
                                 decOutputEos = true
-                                if (wavFile != null) {
+                                if (wavFile != null || mp3Encoder != null) {
                                     encOutputEos = true
                                 }
                             }
@@ -385,12 +406,17 @@ class AudioExportEngine(private val context: Context) {
             if (wavFile != null) {
                 writeWavHeader(wavFile, targetSampleRate, outChannels, writtenDataBytes)
             }
+            if (mp3Encoder != null && mp3Out != null && !cancelRequested) {
+                mp3Encoder.finish(mp3Out)
+            }
         } finally {
             runCatching { extractor.release() }
             runCatching { decoder?.stop(); decoder?.release() }
             runCatching { encoder?.stop(); encoder?.release() }
             runCatching { muxer?.stop(); muxer?.release() }
             runCatching { wavFile?.close() }
+            runCatching { mp3Encoder?.close() }
+            runCatching { mp3Out?.close() }
         }
     }
 

@@ -3,6 +3,8 @@ package com.example.ui.screens
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -50,6 +52,7 @@ import com.example.ui.theme.StudioSurfaceHigh
 import java.util.Locale
 import kotlin.math.roundToInt
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun VideoExportConfigPanel(
     state: VideoEditState,
@@ -226,8 +229,12 @@ fun VideoExportConfigPanel(
     }
 
     Text("Rezoluție Ieșire", style = MaterialTheme.typography.titleSmall)
-    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        items(VideoResolutionPreset.entries) { res ->
+    FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        VideoResolutionPreset.entries.forEach { res ->
             SelectablePill(
                 label = res.label,
                 selected = state.resolutionPreset == res,
@@ -244,8 +251,12 @@ fun VideoExportConfigPanel(
 
     Text("Plafon Bitrate Video (HEVC / 4K)", style = MaterialTheme.typography.titleSmall)
     val bitrateChoices = (listOf(state.targetBitrateMbps, 6, 10, 16, 24)).distinct().sorted()
-    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        items(bitrateChoices) { mbps ->
+    FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        bitrateChoices.forEach { mbps ->
             SelectablePill(
                 label = "$mbps Mbps",
                 selected = state.targetBitrateMbps == mbps,
@@ -261,8 +272,12 @@ fun VideoExportConfigPanel(
     }
 
     Text("Codec Video", style = MaterialTheme.typography.titleSmall)
-    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        items(VideoCodecPreset.entries) { codec ->
+    FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        VideoCodecPreset.entries.forEach { codec ->
             SelectablePill(
                 label = codec.label,
                 selected = state.codecPreset == codec,

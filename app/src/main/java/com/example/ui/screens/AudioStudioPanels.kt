@@ -3,6 +3,8 @@ package com.example.ui.screens
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -337,6 +339,7 @@ fun AudioEqAndTrimPanel(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun AudioExportConfigPanel(
     state: AudioEditState,
@@ -352,19 +355,25 @@ fun AudioExportConfigPanel(
     }
 
     Text("Format Export Audio", style = MaterialTheme.typography.titleSmall)
-    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        items(AudioExportFormat.entries) { fmt ->
+    FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        AudioExportFormat.entries.forEach { fmt ->
             SelectablePill(
                 label = fmt.label,
                 selected = state.exportFormat == fmt,
                 onClick = {
                     onUpdateState {
-                        val nextBitrate = if (fmt == AudioExportFormat.WAV_LOSSLESS) {
-                            AudioBitratePreset.LOSSLESS
-                        } else if (it.bitratePreset == AudioBitratePreset.LOSSLESS) {
-                            AudioBitratePreset.KBPS_512
-                        } else {
-                            it.bitratePreset
+                        val nextBitrate = when (fmt) {
+                            AudioExportFormat.WAV_LOSSLESS -> AudioBitratePreset.LOSSLESS
+                            AudioExportFormat.MP3_ATMOS -> AudioBitratePreset.KBPS_320
+                            else -> if (it.bitratePreset == AudioBitratePreset.LOSSLESS) {
+                                AudioBitratePreset.KBPS_512
+                            } else {
+                                it.bitratePreset
+                            }
                         }
                         it.copy(
                             upscaleMode = UpscaleMode.MANUAL,
@@ -380,19 +389,22 @@ fun AudioExportConfigPanel(
     }
 
     Text("Bitrate Țintă (123 kbps → 320 kbps / Lossless)", style = MaterialTheme.typography.titleSmall)
-    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        items(AudioBitratePreset.entries) { preset ->
+    FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        AudioBitratePreset.entries.forEach { preset ->
             SelectablePill(
                 label = preset.label,
                 selected = state.bitratePreset == preset,
                 onClick = {
                     onUpdateState {
-                        val nextFmt = if (preset == AudioBitratePreset.LOSSLESS) {
-                            AudioExportFormat.WAV_LOSSLESS
-                        } else if (it.exportFormat == AudioExportFormat.WAV_LOSSLESS) {
-                            AudioExportFormat.M4A_AAC
-                        } else {
-                            it.exportFormat
+                        val nextFmt = when {
+                            preset == AudioBitratePreset.LOSSLESS -> AudioExportFormat.WAV_LOSSLESS
+                            it.exportFormat == AudioExportFormat.WAV_LOSSLESS -> AudioExportFormat.M4A_AAC
+                            it.exportFormat == AudioExportFormat.MP3_ATMOS && preset.bps > 320_000 -> AudioExportFormat.M4A_AAC
+                            else -> it.exportFormat
                         }
                         it.copy(
                             upscaleMode = UpscaleMode.MANUAL,
@@ -408,8 +420,12 @@ fun AudioExportConfigPanel(
     }
 
     Text("Frecvență Eșantionare (Sample Rate)", style = MaterialTheme.typography.titleSmall)
-    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        items(AudioSampleRatePreset.entries) { sr ->
+    FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        AudioSampleRatePreset.entries.forEach { sr ->
             SelectablePill(
                 label = sr.label,
                 selected = state.sampleRatePreset == sr,
@@ -424,17 +440,17 @@ fun AudioExportConfigPanel(
 
     val durSec = ((if (state.trimEndMs > state.trimStartMs) state.trimEndMs - state.trimStartMs else state.durationMs)
         .coerceAtLeast(1000L) / 1000.0) / state.playbackSpeed.coerceAtLeast(0.5f)
-    val effectiveSampleRate = if (state.exportFormat == AudioExportFormat.WAV_LOSSLESS) {
-        state.sampleRatePreset.hz
-    } else {
-        state.sampleRatePreset.hz.coerceAtMost(48_000)
+    val effectiveSampleRate = when (state.exportFormat) {
+        AudioExportFormat.WAV_LOSSLESS -> state.sampleRatePreset.hz
+        AudioExportFormat.OGG_OPUS -> 48_000
+        AudioExportFormat.MP3_ATMOS,
+        AudioExportFormat.M4A_AAC -> state.sampleRatePreset.hz.coerceAtMost(48_000)
     }
-    val effectiveBps = if (state.exportFormat == AudioExportFormat.WAV_LOSSLESS) {
-        effectiveSampleRate * 2 * 16
-    } else if (state.bitratePreset == AudioBitratePreset.LOSSLESS) {
-        512_000
-    } else {
-        state.bitratePreset.bps
+    val effectiveBps = when (state.exportFormat) {
+        AudioExportFormat.WAV_LOSSLESS -> effectiveSampleRate * 2 * 16
+        AudioExportFormat.MP3_ATMOS -> 320_000
+        AudioExportFormat.M4A_AAC,
+        AudioExportFormat.OGG_OPUS -> if (state.bitratePreset == AudioBitratePreset.LOSSLESS) 512_000 else state.bitratePreset.bps
     }
     val estBytes = ((effectiveBps.toDouble() * durSec) / 8.0 * 1.02).toLong().coerceAtLeast(1024L)
     val srcKbpsTxt = if (state.sourceBitrateKbps > 0) "${state.sourceBitrateKbps} kbps" else "Sursă"

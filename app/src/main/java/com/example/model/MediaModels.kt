@@ -96,6 +96,7 @@ enum class AudioExportFormat(
     val mimeType: String,
     val shortBadge: String
 ) {
+    MP3_ATMOS("MP3 · Dolby Atmos", "mp3", "audio/mpeg", "MP3 ATMOS"),
     M4A_AAC("M4A · AAC Dolby Atmos", "m4a", "audio/mp4", "M4A AAC"),
     WAV_LOSSLESS("WAV · Lossless Studio", "wav", "audio/wav", "WAV PCM"),
     OGG_OPUS("OGG · Opus Hi-Fi", "ogg", "audio/ogg", "OGG OPUS")
@@ -128,7 +129,7 @@ data class AudioEditState(
     val upscaleMode: UpscaleMode = UpscaleMode.AUTO,
     val autoSummary: String = "",
     val audioPreset: AudioSpatialPreset = AudioSpatialPreset.DOLBY_ATMOS_SURROUND,
-    val exportFormat: AudioExportFormat = AudioExportFormat.M4A_AAC,
+    val exportFormat: AudioExportFormat = AudioExportFormat.MP3_ATMOS,
     val bitratePreset: AudioBitratePreset = AudioBitratePreset.KBPS_320,
     val sampleRatePreset: AudioSampleRatePreset = AudioSampleRatePreset.SR_48000,
     val noiseReductionStrength: Float = 0.55f,
@@ -199,7 +200,7 @@ data class VideoEditState(
     val contrast: Float = 0f,
     val saturation: Float = 0f,
     val hue: Float = 0f,
-    val hdrPopGain: Float = 0.08f,
+    val hdrPopGain: Float = 0.35f,
     val lutPreset: ColorLutPreset = ColorLutPreset.NATURAL,
     val audioPreset: AudioSpatialPreset = AudioSpatialPreset.DOLBY_ATMOS_SURROUND,
     val spatialWidth: Float = 0.85f,

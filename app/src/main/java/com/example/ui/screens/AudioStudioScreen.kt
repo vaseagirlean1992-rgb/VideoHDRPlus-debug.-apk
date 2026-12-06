@@ -358,10 +358,13 @@ fun AudioStudioScreen(
                             maxLines = 1
                         )
                         Spacer(Modifier.weight(1f))
-                        val targetLabel = if (state.exportFormat == AudioExportFormat.WAV_LOSSLESS || state.bitratePreset == AudioBitratePreset.LOSSLESS) {
-                            "${state.sampleRatePreset.hz / 1000} kHz Lossless"
-                        } else {
-                            "${state.bitratePreset.bps / 1000} kbps · ${state.exportFormat.shortBadge}"
+                        val targetLabel = when {
+                            state.exportFormat == AudioExportFormat.WAV_LOSSLESS || state.bitratePreset == AudioBitratePreset.LOSSLESS ->
+                                "${state.sampleRatePreset.hz / 1000} kHz Lossless"
+                            state.exportFormat == AudioExportFormat.MP3_ATMOS ->
+                                "320 kbps · ${state.exportFormat.shortBadge}"
+                            else ->
+                                "${state.bitratePreset.bps / 1000} kbps · ${state.exportFormat.shortBadge}"
                         }
                         Text(
                             text = targetLabel,
@@ -403,7 +406,11 @@ fun AudioStudioScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         val srcTxt = if (state.sourceBitrateKbps > 0) "${state.sourceBitrateKbps} kbps" else "Audio"
-                        val dstTxt = if (state.exportFormat == AudioExportFormat.WAV_LOSSLESS) "1536+ kbps" else "${state.bitratePreset.bps / 1000} kbps"
+                        val dstTxt = when (state.exportFormat) {
+                            AudioExportFormat.WAV_LOSSLESS -> "1536+ kbps"
+                            AudioExportFormat.MP3_ATMOS -> "320 kbps MP3"
+                            else -> "${state.bitratePreset.bps / 1000} kbps"
+                        }
                         TelemetryBadge(
                             label = "$srcTxt → $dstTxt Atmos",
                             accentColor = EmeraldOk,

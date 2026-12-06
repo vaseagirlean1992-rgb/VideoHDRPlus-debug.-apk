@@ -42,6 +42,7 @@ credentials = "1.5.0"
 googleid = "1.1.1"
 media3 = "1.11.1"
 kotlinxSerializationJson = "1.8.0"
+jump3r = "1.0.5"
 
 
 [libraries]
@@ -103,6 +104,7 @@ androidx-media3-effect = { group = "androidx.media3", name = "media3-effect", ve
 androidx-media3-ui = { group = "androidx.media3", name = "media3-ui", version.ref = "media3" }
 androidx-media3-inspector = { group = "androidx.media3", name = "media3-inspector", version.ref = "media3" }
 kotlinx-serialization-json = { group = "org.jetbrains.kotlinx", name = "kotlinx-serialization-json", version.ref = "kotlinxSerializationJson" }
+jump3r = { group = "de.sciss", name = "jump3r", version.ref = "jump3r" }
 
 
 [plugins]

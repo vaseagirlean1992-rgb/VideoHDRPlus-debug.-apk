@@ -316,7 +316,7 @@ private fun SupportedFormatsMatrixCard() {
             FormatRow("Video 4K / 8K", "MP4, MKV, MOV, WebM, 3GP · HEVC H.265, H.264, AV1, VP9", HdrAmber)
             FormatRow("Dinamică HDR", "HDR10 (PQ), HLG BT.2020, Dolby Vision Profile 8, Tone-Map", HdrAmber)
             FormatRow("Foto & RAW", "Ultra HDR Gainmap JPEG, HEIC/HEIF, PNG, WebP, DNG Preview", EmeraldOk)
-            FormatRow("Audio & Spatial", "Dolby Atmos (E-AC-3 JOC / AC-4), AC-3, AAC, FLAC, WAV, Opus", DolbyCyan)
+            FormatRow("Audio & Spatial", "MP3 Dolby Atmos (320 kbps), E-AC-3 JOC, AC-4, AC-3, AAC, FLAC, WAV, Opus", DolbyCyan)
         }
     }
 }

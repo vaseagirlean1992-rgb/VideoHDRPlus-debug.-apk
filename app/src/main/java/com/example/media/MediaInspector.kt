@@ -131,8 +131,18 @@ object MediaInspector {
                 val format = extractor.getTrackFormat(i)
                 val trackMime = format.getString(MediaFormat.KEY_MIME) ?: continue
                 if (trackMime.startsWith("video/") && width == 0) {
-                    width = format.getIntegerOrDefault(MediaFormat.KEY_WIDTH, 0)
-                    height = format.getIntegerOrDefault(MediaFormat.KEY_HEIGHT, 0)
+                    val rawW = format.getIntegerOrDefault(MediaFormat.KEY_WIDTH, 0)
+                    val rawH = format.getIntegerOrDefault(MediaFormat.KEY_HEIGHT, 0)
+                    val rot = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                        format.getIntegerOrDefault(MediaFormat.KEY_ROTATION, 0)
+                    } else 0
+                    if (rot == 90 || rot == 270) {
+                        width = rawH
+                        height = rawW
+                    } else {
+                        width = rawW
+                        height = rawH
+                    }
                     if (format.containsKey(MediaFormat.KEY_DURATION)) {
                         durationMs = format.getLong(MediaFormat.KEY_DURATION) / 1000L
                     }
@@ -191,8 +201,16 @@ object MediaInspector {
             try {
                 mmr.setDataSource(context, uri)
                 if (width == 0) {
-                    width = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
-                    height = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
+                    val rawW = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
+                    val rawH = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
+                    val rot = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
+                    if (rot == 90 || rot == 270) {
+                        width = rawH
+                        height = rawW
+                    } else {
+                        width = rawW
+                        height = rawH
+                    }
                 }
                 if (durationMs == 0L) {
                     durationMs = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L

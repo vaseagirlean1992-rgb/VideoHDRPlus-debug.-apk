@@ -42,18 +42,15 @@ object VideoEffectsFactory {
         val effectiveDenoise = if (skipHeavyDetail) 0f else state.denoiseDeblock
 
         val combinedBrightness = (state.brightness +
-            state.lutPreset.brightnessOffset * 0.6f +
-            (state.hdrPopGain - 0.08f).coerceAtLeast(0f) * 0.03f)
+            state.lutPreset.brightnessOffset * 0.6f)
             .coerceIn(-0.65f, 0.65f)
 
-        val combinedContrast = (state.contrast * 0.55f +
-            state.lutPreset.contrastOffset * 0.55f +
-            (state.hdrPopGain - 0.08f).coerceAtLeast(0f) * 0.06f)
+        val combinedContrast = (state.contrast * 0.65f +
+            state.lutPreset.contrastOffset * 0.70f)
             .coerceIn(-0.65f, 0.65f)
 
         val combinedSat = (state.saturation +
-            state.lutPreset.saturationOffset * 0.70f +
-            (state.hdrPopGain - 0.08f).coerceAtLeast(0f) * 4f)
+            state.lutPreset.saturationOffset * 0.75f)
             .coerceIn(-100f, 100f)
 
         val rScale = state.lutPreset.redScale.coerceIn(0.4f, 1.8f)
@@ -63,6 +60,7 @@ object VideoEffectsFactory {
         val fusedEffect = UpscaleEnhanceGlEffect(
             sharpness = effectiveSharpness,
             denoiseDeblock = effectiveDenoise,
+            hdrPopGain = state.hdrPopGain,
             brightness = combinedBrightness,
             contrast = combinedContrast,
             saturationOffset = combinedSat,

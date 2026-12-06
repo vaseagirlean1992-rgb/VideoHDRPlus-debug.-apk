@@ -2,6 +2,7 @@ package com.example
 
 import androidx.media3.common.C
 import androidx.media3.common.audio.AudioProcessor
+import com.example.media.Mp3AtmosEncoder
 import com.example.media.PhotoRestorationEngine
 import com.example.media.ProtectedEllipse
 import com.example.media.SpatialMasteringAudioProcessor
@@ -23,6 +24,7 @@ import com.example.model.VideoEditState
 import com.example.model.VideoResolutionPreset
 import com.example.ui.components.formatDurationMs
 import com.example.ui.components.formatFileSize
+import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import org.junit.Assert.assertEquals
@@ -85,8 +87,11 @@ class ExampleUnitTest {
         assertEquals(ColorLutPreset.NATURAL, defaultVideo.lutPreset)
         assertEquals(0f, defaultVideo.contrast, 0.001f)
         assertEquals(0f, defaultVideo.saturation, 0.001f)
+        assertTrue(defaultVideo.hdrPopGain >= 0.25f)
         assertTrue(ColorLutPreset.HDR10_CINEMA.saturationOffset <= 10f)
         assertTrue(defaultVideo.detailSharpness > 0f)
+        val builtEffects = VideoEffectsFactory.buildVideoEffects(defaultVideo, includeOutputResolution = true)
+        assertTrue("Default 4K HDR+ export must include GPU shader and 4K Presentation", builtEffects.size >= 2)
 
         val defaultPhoto = PhotoEditState()
         assertEquals(UpscaleMode.AUTO, defaultPhoto.upscaleMode)
@@ -249,8 +254,8 @@ class ExampleUnitTest {
         assertEquals(AudioBitratePreset.KBPS_320, defaultAudio.bitratePreset)
         assertEquals(320_000, AudioBitratePreset.KBPS_320.bps)
         assertEquals(512_000, AudioBitratePreset.KBPS_512.bps)
-        assertEquals(1_536_000, AudioBitratePreset.LOSSLESS.bps)
-        assertEquals(AudioExportFormat.M4A_AAC, defaultAudio.exportFormat)
+        assertEquals(AudioBitratePreset.LOSSLESS.bps, 1_536_000)
+        assertEquals(AudioExportFormat.MP3_ATMOS, defaultAudio.exportFormat)
 
         val processor = SpatialMasteringAudioProcessor()
         val nrState = defaultAudio.copy(
@@ -283,5 +288,48 @@ class ExampleUnitTest {
             "Noise reduction should substantially attenuate stationary low-level hiss ($afterEnergy < $beforeEnergy)",
             afterEnergy < beforeEnergy / 2
         )
+    }
+
+    @Test
+    fun mp3AtmosEncoder_encodesDolbyAtmosProcessedPcmToValidMp3Frames() {
+        val sampleRate = 48_000
+        val frames = 24_000 // 0.5 seconds stereo
+        val pcm = ShortArray(frames * 2) { idx ->
+            val f = idx / 2
+            val angle = 2.0 * kotlin.math.PI * 440.0 * f / sampleRate
+            val sample = (kotlin.math.sin(angle) * 18_000.0).toInt()
+            if (idx % 2 == 0) sample.toShort() else (sample * 0.85).toInt().toShort()
+        }
+
+        val processor = SpatialMasteringAudioProcessor()
+        VideoEffectsFactory.configureAudioProcessor(
+            processor,
+            AudioEditState(
+                audioPreset = AudioSpatialPreset.DOLBY_ATMOS_SURROUND,
+                exportFormat = AudioExportFormat.MP3_ATMOS,
+                bitratePreset = AudioBitratePreset.KBPS_320
+            )
+        )
+        processor.configure(AudioProcessor.AudioFormat(sampleRate, 2, C.ENCODING_PCM_16BIT))
+        processor.flush(AudioProcessor.StreamMetadata.DEFAULT)
+        processor.processPcm16BufferInPlace(pcm, pcm.size, 2)
+
+        val mp3Out = ByteArrayOutputStream()
+        Mp3AtmosEncoder(sampleRateHz = sampleRate, bitrateKbps = 320, channels = 2, quality = 2).use { encoder ->
+            encoder.encodePcm16(pcm, pcm.size, mp3Out)
+            encoder.finish(mp3Out)
+        }
+
+        val bytes = mp3Out.toByteArray()
+        assertTrue("Encoded MP3 output must be non-trivial (got ${bytes.size} bytes)", bytes.size > 8_000)
+        // First valid MPEG audio frame sync: 11 set bits (0xFF followed by 0xEx / 0xFx)
+        var foundSync = false
+        for (i in 0 until bytes.size - 1) {
+            if ((bytes[i].toInt() and 0xFF) == 0xFF && (bytes[i + 1].toInt() and 0xE0) == 0xE0) {
+                foundSync = true
+                break
+            }
+        }
+        assertTrue("Encoded MP3 stream must contain valid MPEG frame sync header", foundSync)
     }
 }

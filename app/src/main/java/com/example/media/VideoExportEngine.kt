@@ -12,6 +12,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.provider.MediaStore
+import androidx.media3.common.ColorInfo
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.util.UnstableApi
@@ -42,7 +43,18 @@ import kotlinx.coroutines.withContext
 data class VideoExportOutput(
     val uri: Uri,
     val fileName: String,
-    val fileSizeBytes: Long
+    val fileSizeBytes: Long,
+    val actualWidth: Int = 0,
+    val actualHeight: Int = 0,
+    val actualCodecTag: String = "HEVC",
+    val isHdr10Bit: Boolean = false
+)
+
+private data class TransformerAttemptOutcome(
+    val width: Int,
+    val height: Int,
+    val codecTag: String,
+    val isHdr10Bit: Boolean
 )
 
 @UnstableApi
@@ -68,43 +80,93 @@ class VideoExportEngine(private val context: Context) {
         val tempFile = File(context.cacheDir, "export_hdr_${System.currentTimeMillis()}.mp4")
         if (tempFile.exists()) tempFile.delete()
 
-        onProgress(2, "Inițializare pipeline 4K HDR & Dolby Atmos...", "")
+        onProgress(2, "Inițializare pipeline 4K HDR+ & Dolby Atmos...", "")
 
-        val primaryResult = runTransformerAttempt(
+        // Attempt 1: Strict requested codec (HEVC 4K) + HDR mode + exact target resolution (no silent downscale)
+        var attemptResult = runTransformerAttempt(
             state = state,
             sourceUri = sourceUri,
             outputFile = tempFile,
             allowFallback = true,
+            allowFormatFallback = false,
+            enableVbrOverride = state.highEfficiencyVbr,
+            capFrameRate30 = false,
             forceH264Safe = false,
             onProgress = onProgress
         )
 
-        val finalAttempt = if (primaryResult.isFailure && state.codecPreset != VideoCodecPreset.AVC_H264) {
-            onProgress(10, "Reîncercare cu fallback compatibil H.264...", "")
+        // Attempt 2: Keep exact 4K + HEVC + HDR, drop VBR override and cap >30fps sources to 30fps for hardware 4K compatibility
+        if (attemptResult.isFailure) {
+            onProgress(6, "Optimizare profil hardware 4K HDR...", "")
             if (tempFile.exists()) tempFile.delete()
-            runTransformerAttempt(
+            attemptResult = runTransformerAttempt(
                 state = state,
                 sourceUri = sourceUri,
                 outputFile = tempFile,
                 allowFallback = true,
+                allowFormatFallback = false,
+                enableVbrOverride = false,
+                capFrameRate30 = true,
+                forceH264Safe = false,
+                onProgress = onProgress
+            )
+        }
+
+        // Attempt 3: Keep requested codec (HEVC) + HDR mode while allowing closest encoder resolution/bitrate fallback
+        if (attemptResult.isFailure) {
+            onProgress(8, "Adaptare profil encoder HEVC HDR...", "")
+            if (tempFile.exists()) tempFile.delete()
+            attemptResult = runTransformerAttempt(
+                state = state,
+                sourceUri = sourceUri,
+                outputFile = tempFile,
+                allowFallback = true,
+                allowFormatFallback = true,
+                enableVbrOverride = false,
+                capFrameRate30 = true,
+                forceH264Safe = false,
+                onProgress = onProgress
+            )
+        }
+
+        // Attempt 4: Last-resort H.264 compatibility fallback only if device lacks usable HEVC encoder
+        if (attemptResult.isFailure && state.codecPreset != VideoCodecPreset.AVC_H264) {
+            onProgress(10, "Reîncercare cu fallback compatibil H.264...", "")
+            if (tempFile.exists()) tempFile.delete()
+            attemptResult = runTransformerAttempt(
+                state = state,
+                sourceUri = sourceUri,
+                outputFile = tempFile,
+                allowFallback = true,
+                allowFormatFallback = true,
+                enableVbrOverride = false,
+                capFrameRate30 = true,
                 forceH264Safe = true,
                 onProgress = onProgress
             )
-        } else {
-            primaryResult
         }
 
-        return finalAttempt.fold(
-            onSuccess = { (actualW, actualH) ->
+        return attemptResult.fold(
+            onSuccess = { outcome ->
                 onProgress(97, "Salvare în Galerie (Movies/Video HDR+)...", "")
                 val outputSizeBytes = tempFile.length()
-                val fileName = buildOutputFileName(state, actualW, actualH)
+                val fileName = buildOutputFileName(state, outcome.width, outcome.height, outcome.isHdr10Bit)
                 val savedUri = withContext(Dispatchers.IO) {
                     saveMp4ToMediaStore(tempFile, fileName)
                 }
                 tempFile.delete()
                 if (savedUri != null) {
-                    Result.success(VideoExportOutput(savedUri, fileName, outputSizeBytes))
+                    Result.success(
+                        VideoExportOutput(
+                            uri = savedUri,
+                            fileName = fileName,
+                            fileSizeBytes = outputSizeBytes,
+                            actualWidth = outcome.width,
+                            actualHeight = outcome.height,
+                            actualCodecTag = outcome.codecTag,
+                            isHdr10Bit = outcome.isHdr10Bit
+                        )
+                    )
                 } else {
                     Result.failure(IllegalStateException("Nu s-a putut salva fișierul în galerie."))
                 }
@@ -121,9 +183,12 @@ class VideoExportEngine(private val context: Context) {
         sourceUri: Uri,
         outputFile: File,
         allowFallback: Boolean,
+        allowFormatFallback: Boolean,
+        enableVbrOverride: Boolean,
+        capFrameRate30: Boolean,
         forceH264Safe: Boolean,
         onProgress: (Int, String, String) -> Unit
-    ): Result<Pair<Int, Int>> = suspendCancellableCoroutine { continuation ->
+    ): Result<TransformerAttemptOutcome> = suspendCancellableCoroutine { continuation ->
         mainHandler.post {
             val mediaItemBuilder = MediaItem.Builder().setUri(sourceUri)
             if (state.trimEndMs > state.trimStartMs && state.durationMs > 0L) {
@@ -142,7 +207,7 @@ class VideoExportEngine(private val context: Context) {
             VideoEffectsFactory.configureAudioProcessor(audioProcessor, state)
             val videoEffects = VideoEffectsFactory.buildVideoEffects(state, includeOutputResolution = true)
 
-            val mainEditedItem = EditedMediaItem.Builder(mediaItemBuilder.build())
+            val editedItemBuilder = EditedMediaItem.Builder(mediaItemBuilder.build())
                 .setRemoveAudio(state.muteOriginalAudio)
                 .setEffects(
                     Effects(
@@ -150,7 +215,10 @@ class VideoExportEngine(private val context: Context) {
                         videoEffects
                     )
                 )
-                .build()
+            if (capFrameRate30) {
+                editedItemBuilder.setFrameRate(30)
+            }
+            val mainEditedItem = editedItemBuilder.build()
 
             val mainSequence = EditedMediaItemSequence.withAudioAndVideoFrom(listOf(mainEditedItem))
             val sequences = mutableListOf(mainSequence)
@@ -185,12 +253,13 @@ class VideoExportEngine(private val context: Context) {
                 .setBitrate(targetBitrate)
                 .setiFrameIntervalSeconds(3f)
 
-            if (state.highEfficiencyVbr) {
+            if (enableVbrOverride) {
                 encoderSettingsBuilder.setBitrateMode(MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR)
             }
 
             val encoderFactory = DefaultEncoderFactory.Builder(context)
                 .setEnableFallback(allowFallback)
+                .setEnableFormatFallback(allowFormatFallback)
                 .setRequestedVideoEncoderSettings(encoderSettingsBuilder.build())
                 .build()
 
@@ -241,7 +310,23 @@ class VideoExportEngine(private val context: Context) {
                         mainHandler.removeCallbacks(progressRunnable)
                         activeTransformer = null
                         if (continuation.isActive) {
-                            continuation.resume(Result.success(exportResult.width to exportResult.height))
+                            val outCodec = when (exportResult.videoMimeType) {
+                                MimeTypes.VIDEO_H265 -> "HEVC"
+                                MimeTypes.VIDEO_AV1 -> "AV1"
+                                MimeTypes.VIDEO_H264 -> "H.264"
+                                else -> if (forceH264Safe) "H.264" else state.codecPreset.shortTag
+                            }
+                            val isHdrOut = ColorInfo.isTransferHdr(exportResult.colorInfo)
+                            continuation.resume(
+                                Result.success(
+                                    TransformerAttemptOutcome(
+                                        width = exportResult.width,
+                                        height = exportResult.height,
+                                        codecTag = outCodec,
+                                        isHdr10Bit = isHdrOut
+                                    )
+                                )
+                            )
                         }
                     }
 
@@ -413,7 +498,8 @@ class VideoExportEngine(private val context: Context) {
     private fun buildOutputFileName(
         state: VideoEditState,
         actualWidth: Int = 0,
-        actualHeight: Int = 0
+        actualHeight: Int = 0,
+        isHdr10Bit: Boolean = false
     ): String {
         val resTag = when {
             actualWidth > 0 && actualHeight > 0 -> "${actualWidth}x${actualHeight}p"
@@ -422,7 +508,11 @@ class VideoExportEngine(private val context: Context) {
             state.resolutionPreset == VideoResolutionPreset.HD_720 -> "1280x720p"
             else -> "NATIV"
         }
-        val hdrTag = if (state.hdrExportMode == HdrExportMode.KEEP_HDR) "HDR" else "SDR"
+        val hdrTag = when {
+            isHdr10Bit -> "HDR10"
+            state.hdrExportMode == HdrExportMode.KEEP_HDR || state.hdrPopGain > 0.1f -> "HDR+"
+            else -> "SDR"
+        }
         val sizeTag = when (state.fileSizeTargetPreset) {
             FileSizeTargetPreset.UNDER_2GB -> "_2GB"
             FileSizeTargetPreset.UNDER_1GB -> "_1GB"
