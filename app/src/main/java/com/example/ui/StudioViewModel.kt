@@ -462,13 +462,13 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                     current.resolutionPreset.label
                 }
                 val hdrLabel = if (output.isHdr10Bit) "10-bit HDR" else if (current.hdrPopGain > 0.1f) "HDR+" else "SDR"
-                val noteLabel = if (output.resolutionNote.isNotBlank()) " · ${output.resolutionNote}" else ""
-                val summary = "$resLabel · ${output.actualCodecTag} $hdrLabel$sizeLabel · ${current.audioPreset.badge}$noteLabel"
+                val summary = "$resLabel · ${output.actualCodecTag} $hdrLabel$sizeLabel · ${current.audioPreset.badge}"
                 _exportState.value = ExportUiState.Success(
                     outputUri = output.uri,
                     fileName = output.fileName,
                     summary = summary,
-                    isVideo = true
+                    isVideo = true,
+                    detailNote = output.resolutionNote
                 )
                 historyStore.addRecentProject(
                     RecentProjectRecord(

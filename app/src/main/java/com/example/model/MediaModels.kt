@@ -303,7 +303,8 @@ sealed interface ExportUiState {
         val fileName: String,
         val summary: String,
         val isVideo: Boolean,
-        val isAudio: Boolean = false
+        val isAudio: Boolean = false,
+        val detailNote: String = ""
     ) : ExportUiState
     data class Error(val message: String) : ExportUiState
 }

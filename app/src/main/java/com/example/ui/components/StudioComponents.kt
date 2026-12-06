@@ -314,6 +314,13 @@ fun ExportStatusDialog(
                                 color = MaterialTheme.colorScheme.onSurface
                             )
                             TelemetryBadge(label = state.summary, accentColor = DolbyCyan)
+                            if (state.detailNote.isNotBlank()) {
+                                Text(
+                                    text = state.detailNote,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
                         }
                     },
                     confirmButton = {
