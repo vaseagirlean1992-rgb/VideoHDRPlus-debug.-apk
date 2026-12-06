@@ -7,12 +7,17 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.media3.common.util.UnstableApi
 import com.example.data.StudioHistoryStore
+import com.example.media.AudioExportEngine
 import com.example.media.MediaInspector
 import com.example.media.PhotoProcessor
 import com.example.media.SpatialMasteringAudioProcessor
 import com.example.media.VideoEffectsFactory
 import com.example.media.VideoExportEngine
 import com.example.media.VideoSizeOptimizer
+import com.example.model.AudioBitratePreset
+import com.example.model.AudioEditState
+import com.example.model.AudioExportFormat
+import com.example.model.AudioSampleRatePreset
 import com.example.model.AudioSpatialPreset
 import com.example.model.ColorLutPreset
 import com.example.model.ColorizeStyle
@@ -50,8 +55,10 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     private val appContext = application.applicationContext
     private val historyStore = StudioHistoryStore(appContext)
     private val exportEngine = VideoExportEngine(appContext)
+    private val audioExportEngine = AudioExportEngine(appContext)
 
     val liveAudioProcessor = SpatialMasteringAudioProcessor()
+    val liveStudioAudioProcessor = SpatialMasteringAudioProcessor()
 
     val recentProjects: StateFlow<List<RecentProjectRecord>> = historyStore.recentProjects
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -70,6 +77,12 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
     private val _photoInfo = MutableStateFlow<InspectedMediaInfo?>(null)
     val photoInfo: StateFlow<InspectedMediaInfo?> = _photoInfo.asStateFlow()
+
+    private val _audioState = MutableStateFlow(AudioEditState())
+    val audioState: StateFlow<AudioEditState> = _audioState.asStateFlow()
+
+    private val _audioInfo = MutableStateFlow<InspectedMediaInfo?>(null)
+    val audioInfo: StateFlow<InspectedMediaInfo?> = _audioInfo.asStateFlow()
 
     private val _photoSourceBitmap = MutableStateFlow<Bitmap?>(null)
     val photoSourceBitmap: StateFlow<Bitmap?> = _photoSourceBitmap.asStateFlow()
@@ -96,6 +109,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             _deviceCapabilities.value = MediaInspector.queryDeviceCapabilities(appContext)
         }
         VideoEffectsFactory.configureAudioProcessor(liveAudioProcessor, _videoState.value)
+        VideoEffectsFactory.configureAudioProcessor(liveStudioAudioProcessor, _audioState.value)
     }
 
     private var pendingForceUnder2Gb = false
@@ -470,7 +484,175 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
     fun cancelExport() {
         exportEngine.cancelActiveExport()
+        audioExportEngine.cancelActiveExport()
         _exportState.value = ExportUiState.Idle
+    }
+
+    fun loadAudio(uri: Uri) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            val info = MediaInspector.inspectUri(appContext, uri)
+            _audioInfo.value = info
+            val auto = buildAutoMasteredAudioState(info)
+            _audioState.value = auto
+            VideoEffectsFactory.configureAudioProcessor(liveStudioAudioProcessor, auto)
+            _isBusy.value = false
+        }
+    }
+
+    private fun buildAutoMasteredAudioState(info: InspectedMediaInfo): AudioEditState {
+        val srcKbps = (info.audioBitrateBps / 1000).coerceAtLeast(0)
+        val isLowBitrate = srcKbps in 1..192
+        val targetBitrate = if (srcKbps >= 320) AudioBitratePreset.KBPS_512 else AudioBitratePreset.KBPS_320
+        val sampleRatePreset = if (info.audioSampleRateHz >= 88200) {
+            AudioSampleRatePreset.SR_96000
+        } else {
+            AudioSampleRatePreset.SR_48000
+        }
+        val nrStrength = if (isLowBitrate) 0.65f else 0.45f
+        val hiResStrength = if (isLowBitrate) 0.78f else 0.42f
+        val preset = AudioSpatialPreset.DOLBY_ATMOS_SURROUND
+        val srcBitrateTxt = if (srcKbps > 0) "$srcKbps kbps" else info.audioCodec
+        val summary = "Automat ($srcBitrateTxt → ${targetBitrate.label}): Dolby Atmos 3D · Curățare Zgomot ${(nrStrength * 100).toInt()}% · Hi-Res"
+
+        return AudioEditState(
+            sourceUri = info.uri,
+            sourceName = info.displayName,
+            sourceFormatLabel = "${info.audioCodec} · ${info.containerFormat}",
+            sourceBitrateKbps = srcKbps,
+            sourceSampleRateHz = info.audioSampleRateHz.takeIf { it > 0 } ?: 44_100,
+            sourceChannels = info.audioChannels.takeIf { it > 0 } ?: 2,
+            sourceFileSizeBytes = info.fileSizeBytes,
+            durationMs = info.durationMs,
+            trimStartMs = 0L,
+            trimEndMs = info.durationMs,
+            upscaleMode = UpscaleMode.AUTO,
+            autoSummary = summary,
+            audioPreset = preset,
+            exportFormat = AudioExportFormat.M4A_AAC,
+            bitratePreset = targetBitrate,
+            sampleRatePreset = sampleRatePreset,
+            noiseReductionStrength = nrStrength,
+            deHumEnabled = true,
+            hiResRestoreStrength = hiResStrength,
+            spatialWidth = preset.spatialWidth,
+            bassBoostDb = preset.bassBoostDb,
+            warmthDb = preset.warmthDb,
+            clarityDb = preset.clarityDb,
+            airDb = preset.airDb,
+            reverbMix = preset.reverbMix,
+            vocalFocusStrength = preset.vocalFocus,
+            masterGainDb = preset.masterGainDb,
+            loudnessNormalize = true
+        )
+    }
+
+    fun setAudioUpscaleMode(mode: UpscaleMode) {
+        val info = _audioInfo.value
+        if (mode == UpscaleMode.AUTO && info != null) {
+            val auto = buildAutoMasteredAudioState(info)
+            _audioState.value = auto
+            VideoEffectsFactory.configureAudioProcessor(liveStudioAudioProcessor, auto)
+        } else {
+            updateAudioState { it.copy(upscaleMode = mode) }
+        }
+    }
+
+    fun updateAudioState(transform: (AudioEditState) -> AudioEditState) {
+        _audioState.update { current ->
+            val updated = transform(current)
+            VideoEffectsFactory.configureAudioProcessor(liveStudioAudioProcessor, updated)
+            updated
+        }
+    }
+
+    fun applyAudioStudioPreset(preset: AudioSpatialPreset) {
+        updateAudioState {
+            it.copy(
+                audioPreset = preset,
+                spatialWidth = preset.spatialWidth,
+                bassBoostDb = preset.bassBoostDb,
+                warmthDb = preset.warmthDb,
+                clarityDb = preset.clarityDb,
+                airDb = preset.airDb,
+                reverbMix = preset.reverbMix,
+                vocalFocusStrength = preset.vocalFocus,
+                masterGainDb = preset.masterGainDb
+            )
+        }
+    }
+
+    fun resetAudioEdits() {
+        val info = _audioInfo.value
+        if (info != null) {
+            val auto = buildAutoMasteredAudioState(info)
+            _audioState.value = auto
+            VideoEffectsFactory.configureAudioProcessor(liveStudioAudioProcessor, auto)
+        } else {
+            val current = _audioState.value
+            updateAudioState {
+                AudioEditState(
+                    sourceUri = current.sourceUri,
+                    sourceName = current.sourceName,
+                    durationMs = current.durationMs,
+                    trimStartMs = 0L,
+                    trimEndMs = current.durationMs
+                )
+            }
+        }
+    }
+
+    fun launchDemoAudio(onReady: () -> Unit) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            val result = audioExportEngine.generateDemoNoisyAudioClip()
+            _isBusy.value = false
+            result.onSuccess { uri ->
+                loadAudio(uri)
+                onReady()
+            }.onFailure { err ->
+                _exportState.value = ExportUiState.Error(
+                    err.localizedMessage ?: "Nu s-a putut genera clipul audio demo."
+                )
+            }
+        }
+    }
+
+    fun exportAudio() {
+        val current = _audioState.value
+        if (current.sourceUri == null) return
+        viewModelScope.launch {
+            _exportState.value = ExportUiState.Processing(0, "Pregătire masterizare Dolby Atmos...", "")
+            val result = audioExportEngine.exportAudio(current) { pct, stage, eta ->
+                _exportState.value = ExportUiState.Processing(pct, stage, eta)
+            }
+            result.onSuccess { output ->
+                val sizeLabel = if (output.fileSizeBytes > 0L) " · ${formatFileSize(output.fileSizeBytes)}" else ""
+                val summary = "${output.actualFormat.shortBadge} · ${output.actualBitrateKbps} kbps · ${output.actualSampleRateHz / 1000} kHz · ${current.audioPreset.badge}$sizeLabel"
+                _exportState.value = ExportUiState.Success(
+                    outputUri = output.uri,
+                    fileName = output.fileName,
+                    summary = summary,
+                    isVideo = false,
+                    isAudio = true
+                )
+                historyStore.addRecentProject(
+                    RecentProjectRecord(
+                        id = UUID.randomUUID().toString(),
+                        title = output.fileName,
+                        uriString = output.uri.toString(),
+                        kind = MediaKind.AUDIO.name,
+                        badge = "${output.actualBitrateKbps} kbps · ${current.audioPreset.badge}",
+                        resolutionLabel = "${output.actualFormat.shortBadge}$sizeLabel",
+                        timestampMs = System.currentTimeMillis()
+                    )
+                )
+            }.onFailure { err ->
+                _exportState.value = ExportUiState.Error(
+                    err.localizedMessage ?: "Exportul audio a eșuat."
+                )
+            }
+        }
     }
 
     fun updatePhotoState(transform: (PhotoEditState) -> PhotoEditState) {
@@ -601,5 +783,6 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         super.onCleared()
         photoRenderJob?.cancel()
         exportEngine.cancelActiveExport()
+        audioExportEngine.cancelActiveExport()
     }
 }

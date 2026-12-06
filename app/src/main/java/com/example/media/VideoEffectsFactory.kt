@@ -137,7 +137,36 @@ object VideoEffectsFactory {
         processor.enabled = !state.muteOriginalAudio
         processor.spatialWidth = state.spatialWidth
         processor.bassBoostDb = state.bassBoostDb
+        processor.warmthDb = 0f
         processor.clarityDb = state.clarityDb
+        processor.airDb = 0f
         processor.masterGainDb = state.masterGainDb
+        processor.noiseReductionStrength = 0f
+        processor.deHumEnabled = false
+        processor.hiResRestoreStrength = 0f
+        processor.reverbMix = 0f
+        processor.vocalFocusStrength = 0f
+        processor.balance = 0f
+        processor.loudnessNormalize = false
+    }
+
+    fun configureAudioProcessor(
+        processor: SpatialMasteringAudioProcessor,
+        state: com.example.model.AudioEditState
+    ) {
+        processor.enabled = true
+        processor.spatialWidth = state.spatialWidth
+        processor.bassBoostDb = state.bassBoostDb
+        processor.warmthDb = state.warmthDb
+        processor.clarityDb = state.clarityDb
+        processor.airDb = state.airDb
+        processor.masterGainDb = state.masterGainDb
+        processor.noiseReductionStrength = state.noiseReductionStrength
+        processor.deHumEnabled = state.deHumEnabled
+        processor.hiResRestoreStrength = state.hiResRestoreStrength
+        processor.reverbMix = state.reverbMix
+        processor.vocalFocusStrength = state.vocalFocusStrength
+        processor.balance = state.balance
+        processor.loudnessNormalize = state.loudnessNormalize
     }
 }

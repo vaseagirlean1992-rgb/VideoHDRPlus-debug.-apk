@@ -121,6 +121,7 @@ object MediaInspector {
         var audioCodec = "-"
         var audioChannels = 0
         var audioSampleRate = 0
+        var audioBitrateBps = 0
         var isDolby = false
 
         val extractor = MediaExtractor()
@@ -169,6 +170,7 @@ object MediaInspector {
                     audioCodec = prettyCodecName(trackMime)
                     audioChannels = format.getIntegerOrDefault(MediaFormat.KEY_CHANNEL_COUNT, 2)
                     audioSampleRate = format.getIntegerOrDefault(MediaFormat.KEY_SAMPLE_RATE, 48000)
+                    audioBitrateBps = format.getIntegerOrDefault(MediaFormat.KEY_BIT_RATE, 0)
                     if (durationMs == 0L && format.containsKey(MediaFormat.KEY_DURATION)) {
                         durationMs = format.getLong(MediaFormat.KEY_DURATION) / 1000L
                     }
@@ -201,6 +203,24 @@ object MediaInspector {
             }
         }
 
+        if (kind == MediaKind.AUDIO && durationMs == 0L) {
+            val mmr = MediaMetadataRetriever()
+            try {
+                mmr.setDataSource(context, uri)
+                durationMs = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+                if (audioBitrateBps == 0) {
+                    audioBitrateBps = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_BITRATE)?.toIntOrNull() ?: 0
+                }
+            } catch (_: Exception) {
+            } finally {
+                runCatching { mmr.release() }
+            }
+        }
+
+        if (audioBitrateBps <= 0 && kind == MediaKind.AUDIO && fileSize > 0L && durationMs > 500L) {
+            audioBitrateBps = ((fileSize * 8000L) / durationMs).toInt()
+        }
+
         val container = mimeType.substringAfter('/', "mp4").uppercase()
         InspectedMediaInfo(
             uri = uri,
@@ -220,6 +240,7 @@ object MediaInspector {
             audioCodec = audioCodec,
             audioChannels = audioChannels,
             audioSampleRateHz = audioSampleRate,
+            audioBitrateBps = audioBitrateBps,
             isDolbyAtmosOrMultiChannel = isDolby,
             hasUltraHdrGainmap = false
         )

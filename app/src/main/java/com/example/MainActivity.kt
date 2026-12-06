@@ -18,10 +18,12 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.GraphicEq
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.MovieCreation
 import androidx.compose.material.icons.outlined.PhotoLibrary
+import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.MovieCreation
@@ -62,6 +64,7 @@ import com.example.ui.StudioViewModel
 import com.example.ui.components.ExportStatusDialog
 import com.example.ui.components.TelemetryBadge
 import com.example.ui.components.shareExportedUri
+import com.example.ui.screens.AudioStudioScreen
 import com.example.ui.screens.FormatInspectorScreen
 import com.example.ui.screens.PhotoEditorScreen
 import com.example.ui.screens.StudioHomeScreen
@@ -76,6 +79,7 @@ import kotlinx.serialization.Serializable
 @Serializable data object HomeRoute
 @Serializable data object VideoRoute
 @Serializable data object PhotoRoute
+@Serializable data object AudioRoute
 @Serializable data object InspectorRoute
 
 private data class StudioNavItem(
@@ -122,6 +126,8 @@ fun VideoHdrPlusApp(
     val photoSourceBitmap by viewModel.photoSourceBitmap.collectAsStateWithLifecycle()
     val photoBitmap by viewModel.photoPreviewBitmap.collectAsStateWithLifecycle()
     val photoHasGainmap by viewModel.photoHasGainmap.collectAsStateWithLifecycle()
+    val audioState by viewModel.audioState.collectAsStateWithLifecycle()
+    val audioInfo by viewModel.audioInfo.collectAsStateWithLifecycle()
     val inspectedInfo by viewModel.inspectedInfo.collectAsStateWithLifecycle()
     val exportState by viewModel.exportState.collectAsStateWithLifecycle()
     val isBusy by viewModel.isBusy.collectAsStateWithLifecycle()
@@ -178,6 +184,15 @@ fun VideoHdrPlusApp(
         uri?.let { viewModel.loadAudioTrackForVideo(it) }
     }
 
+    val audioStudioOpener = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        uri?.let {
+            viewModel.loadAudio(it)
+            navigateToTopLevel(AudioRoute)
+        }
+    }
+
     val inspectorOpener = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri: Uri? ->
@@ -191,6 +206,7 @@ fun VideoHdrPlusApp(
         StudioNavItem(HomeRoute, R.string.nav_studio, Icons.Rounded.Home, Icons.Outlined.Home, "nav_studio"),
         StudioNavItem(VideoRoute, R.string.nav_video, Icons.Rounded.MovieCreation, Icons.Outlined.MovieCreation, "nav_video"),
         StudioNavItem(PhotoRoute, R.string.nav_photo, Icons.Rounded.PhotoLibrary, Icons.Outlined.PhotoLibrary, "nav_photo"),
+        StudioNavItem(AudioRoute, R.string.nav_audio, Icons.Rounded.GraphicEq, Icons.Outlined.GraphicEq, "nav_audio"),
         StudioNavItem(InspectorRoute, R.string.nav_inspector, Icons.Rounded.Info, Icons.Outlined.Info, "nav_inspector")
     )
 
@@ -242,7 +258,9 @@ fun VideoHdrPlusApp(
                                 label = {
                                     Text(
                                         text = stringResource(item.labelRes),
-                                        style = MaterialTheme.typography.labelSmall
+                                        style = MaterialTheme.typography.labelSmall,
+                                        maxLines = 1,
+                                        softWrap = false
                                     )
                                 },
                                 colors = NavigationBarItemDefaults.colors(
@@ -325,6 +343,9 @@ fun VideoHdrPlusApp(
                             onPickAnyFormat = {
                                 inspectorOpener.launch(arrayOf("video/*", "image/*", "audio/*"))
                             },
+                            onPickAudioAtmos = {
+                                audioStudioOpener.launch(arrayOf("audio/*", "video/*"))
+                            },
                             onLaunchDemoVideo = {
                                 viewModel.launchDemoVideo { navigateToTopLevel(VideoRoute) }
                             },
@@ -334,14 +355,24 @@ fun VideoHdrPlusApp(
                             onLaunchDemoPhoto = {
                                 viewModel.launchDemoPhoto { navigateToTopLevel(PhotoRoute) }
                             },
+                            onLaunchDemoAudio = {
+                                viewModel.launchDemoAudio { navigateToTopLevel(AudioRoute) }
+                            },
                             onOpenRecent = { record ->
                                 val uri = Uri.parse(record.uriString)
-                                if (record.kind == MediaKind.PHOTO.name) {
-                                    viewModel.loadPhoto(uri)
-                                    navigateToTopLevel(PhotoRoute)
-                                } else {
-                                    viewModel.loadVideo(uri)
-                                    navigateToTopLevel(VideoRoute)
+                                when (record.kind) {
+                                    MediaKind.PHOTO.name -> {
+                                        viewModel.loadPhoto(uri)
+                                        navigateToTopLevel(PhotoRoute)
+                                    }
+                                    MediaKind.AUDIO.name -> {
+                                        viewModel.loadAudio(uri)
+                                        navigateToTopLevel(AudioRoute)
+                                    }
+                                    else -> {
+                                        viewModel.loadVideo(uri)
+                                        navigateToTopLevel(VideoRoute)
+                                    }
                                 }
                             },
                             onClearHistory = { viewModel.clearHistory() }
@@ -406,6 +437,29 @@ fun VideoHdrPlusApp(
                         )
                     }
 
+                    composable<AudioRoute> {
+                        AudioStudioScreen(
+                            state = audioState,
+                            info = audioInfo,
+                            audioProcessor = viewModel.liveStudioAudioProcessor,
+                            isExporting = exportState is com.example.model.ExportUiState.Processing,
+                            onPickAudioFile = {
+                                audioStudioOpener.launch(arrayOf("audio/*"))
+                            },
+                            onPickVideoAudioSource = {
+                                audioStudioOpener.launch(arrayOf("video/*"))
+                            },
+                            onLaunchDemoAudio = {
+                                viewModel.launchDemoAudio { navigateToTopLevel(AudioRoute) }
+                            },
+                            onSetUpscaleMode = viewModel::setAudioUpscaleMode,
+                            onUpdateState = viewModel::updateAudioState,
+                            onApplyPreset = viewModel::applyAudioStudioPreset,
+                            onReset = viewModel::resetAudioEdits,
+                            onExport = viewModel::exportAudio
+                        )
+                    }
+
                     composable<InspectorRoute> {
                         FormatInspectorScreen(
                             inspectedInfo = inspectedInfo,
@@ -419,6 +473,10 @@ fun VideoHdrPlusApp(
                             onEditInPhotoStudio = { info ->
                                 viewModel.loadPhoto(info.uri)
                                 navigateToTopLevel(PhotoRoute)
+                            },
+                            onEditInAudioStudio = { info ->
+                                viewModel.loadAudio(info.uri)
+                                navigateToTopLevel(AudioRoute)
                             }
                         )
                     }
@@ -430,8 +488,8 @@ fun VideoHdrPlusApp(
             state = exportState,
             onCancel = viewModel::cancelExport,
             onDismiss = viewModel::dismissExportDialog,
-            onShare = { uri, isVideo ->
-                shareExportedUri(context, uri, isVideo)
+            onShare = { uri, isVideo, isAudio ->
+                shareExportedUri(context, uri, isVideo, isAudio)
             }
         )
     }

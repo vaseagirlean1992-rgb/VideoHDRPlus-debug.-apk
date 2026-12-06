@@ -90,9 +90,11 @@ fun StudioHomeScreen(
     onFaceCleanPhoto: () -> Unit,
     onRestoreBwPhoto: () -> Unit,
     onPickAnyFormat: () -> Unit,
+    onPickAudioAtmos: () -> Unit,
     onLaunchDemoVideo: () -> Unit,
     onLaunchDemo480pVideo: () -> Unit,
     onLaunchDemoPhoto: () -> Unit,
+    onLaunchDemoAudio: () -> Unit,
     onOpenRecent: (RecentProjectRecord) -> Unit,
     onClearHistory: () -> Unit,
     modifier: Modifier = Modifier
@@ -167,19 +169,42 @@ fun StudioHomeScreen(
                             modifier = Modifier.weight(1f)
                         )
                     }
+                    StudioToolTile(
+                        title = "Audio Dolby Atmos (123 → 320+ kbps · Fără Zgomot)",
+                        subtitle = "MP3, AAC, WAV, FLAC, OGG, Video → 320/512 kbps & Lossless fără zgomot ambiental",
+                        icon = Icons.Rounded.GraphicEq,
+                        accent = DolbyCyan,
+                        testTag = "home_audio_atmos_tile",
+                        onClick = onPickAudioAtmos,
+                        modifier = Modifier.fillMaxWidth()
+                    )
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         StudioToolTile(
                             title = "Orice Format",
-                            subtitle = "MKV, MOV, AV1, HEIC, DNG",
+                            subtitle = "MKV, MOV, AV1, FLAC, DNG",
                             icon = Icons.Rounded.FolderOpen,
                             accent = DolbyCyan,
                             testTag = "home_all_formats_tile",
                             onClick = onPickAnyFormat,
                             modifier = Modifier.weight(1f)
                         )
+                        StudioToolTile(
+                            title = "Demo Audio 320+",
+                            subtitle = "123 kbps + Zgomot → Atmos",
+                            icon = Icons.Rounded.PlayCircleOutline,
+                            accent = EmeraldOk,
+                            testTag = "home_demo_audio_tile",
+                            onClick = onLaunchDemoAudio,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
                         StudioToolTile(
                             title = "Test 480p → 4K",
                             subtitle = "Clip demo 480p upscalat",
@@ -189,11 +214,6 @@ fun StudioHomeScreen(
                             onClick = onLaunchDemo480pVideo,
                             modifier = Modifier.weight(1f)
                         )
-                    }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
                         StudioToolTile(
                             title = stringResource(R.string.action_demo_video),
                             subtitle = "Clip demo 1080p → 4K",
@@ -203,16 +223,16 @@ fun StudioHomeScreen(
                             onClick = onLaunchDemoVideo,
                             modifier = Modifier.weight(1f)
                         )
-                        StudioToolTile(
-                            title = stringResource(R.string.action_demo_photo),
-                            subtitle = "Scenă alpină Ultra HDR",
-                            icon = Icons.Rounded.AutoAwesome,
-                            accent = CinemaCoral,
-                            testTag = "home_demo_photo_tile",
-                            onClick = onLaunchDemoPhoto,
-                            modifier = Modifier.weight(1f)
-                        )
                     }
+                    StudioToolTile(
+                        title = stringResource(R.string.action_demo_photo),
+                        subtitle = "Scenă alpină Ultra HDR",
+                        icon = Icons.Rounded.AutoAwesome,
+                        accent = CinemaCoral,
+                        testTag = "home_demo_photo_tile",
+                        onClick = onLaunchDemoPhoto,
+                        modifier = Modifier.fillMaxWidth()
+                    )
                 }
             }
 
@@ -334,7 +354,8 @@ fun StudioHomeScreen(
                             shareExportedUri(
                                 context = context,
                                 uri = Uri.parse(item.uriString),
-                                isVideo = item.kind == MediaKind.VIDEO.name
+                                isVideo = item.kind == MediaKind.VIDEO.name,
+                                isAudio = item.kind == MediaKind.AUDIO.name
                             )
                         }
                     )
@@ -551,6 +572,12 @@ private fun RecentExportRow(
     onShare: () -> Unit
 ) {
     val isVideo = record.kind == MediaKind.VIDEO.name
+    val isAudio = record.kind == MediaKind.AUDIO.name
+    val accent = when {
+        isVideo -> HdrAmber
+        isAudio -> EmeraldOk
+        else -> DolbyCyan
+    }
     Surface(
         modifier = Modifier
             .fillMaxWidth()
@@ -572,13 +599,17 @@ private fun RecentExportRow(
                 modifier = Modifier
                     .size(46.dp)
                     .clip(RoundedCornerShape(12.dp))
-                    .background((if (isVideo) HdrAmber else DolbyCyan).copy(alpha = 0.15f)),
+                    .background(accent.copy(alpha = 0.15f)),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
-                    imageVector = if (isVideo) Icons.Rounded.MovieCreation else Icons.Rounded.PhotoLibrary,
+                    imageVector = when {
+                        isVideo -> Icons.Rounded.MovieCreation
+                        isAudio -> Icons.Rounded.GraphicEq
+                        else -> Icons.Rounded.PhotoLibrary
+                    },
                     contentDescription = null,
-                    tint = if (isVideo) HdrAmber else DolbyCyan
+                    tint = accent
                 )
             }
             Column(modifier = Modifier.weight(1f)) {
@@ -592,11 +623,11 @@ private fun RecentExportRow(
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     TelemetryBadge(
                         label = record.badge,
-                        accentColor = if (isVideo) HdrAmber else DolbyCyan
+                        accentColor = accent
                     )
                     TelemetryBadge(
                         label = record.resolutionLabel,
-                        accentColor = EmeraldOk
+                        accentColor = DolbyCyan
                     )
                 }
             }

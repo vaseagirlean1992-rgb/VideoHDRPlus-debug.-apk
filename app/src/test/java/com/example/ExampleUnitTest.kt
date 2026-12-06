@@ -7,6 +7,9 @@ import com.example.media.ProtectedEllipse
 import com.example.media.SpatialMasteringAudioProcessor
 import com.example.media.VideoEffectsFactory
 import com.example.media.VideoSizeOptimizer
+import com.example.model.AudioBitratePreset
+import com.example.model.AudioEditState
+import com.example.model.AudioExportFormat
 import com.example.model.AudioSpatialPreset
 import com.example.model.ColorLutPreset
 import com.example.model.ColorizeStyle
@@ -238,5 +241,47 @@ class ExampleUnitTest {
         )
         assertEquals("Eye iris must stay untouched", irisBlueDark, portraitPixels[42 * w + 45])
         assertEquals("Mouth lip must stay untouched", mouthLip, portraitPixels[87 * w + 60])
+    }
+
+    @Test
+    fun audioStudioDsp_suppressesAmbientNoiseAndSupportsHighBitrates() {
+        val defaultAudio = AudioEditState()
+        assertEquals(AudioBitratePreset.KBPS_320, defaultAudio.bitratePreset)
+        assertEquals(320_000, AudioBitratePreset.KBPS_320.bps)
+        assertEquals(512_000, AudioBitratePreset.KBPS_512.bps)
+        assertEquals(1_536_000, AudioBitratePreset.LOSSLESS.bps)
+        assertEquals(AudioExportFormat.M4A_AAC, defaultAudio.exportFormat)
+
+        val processor = SpatialMasteringAudioProcessor()
+        val nrState = defaultAudio.copy(
+            noiseReductionStrength = 0.95f,
+            deHumEnabled = true,
+            hiResRestoreStrength = 0.6f,
+            loudnessNormalize = false,
+            masterGainDb = 0f,
+            bassBoostDb = 0f,
+            warmthDb = 0f,
+            clarityDb = 0f,
+            airDb = 0f,
+            spatialWidth = 0f,
+            reverbMix = 0f
+        )
+        VideoEffectsFactory.configureAudioProcessor(processor, nrState)
+        processor.configure(AudioProcessor.AudioFormat(48_000, 2, C.ENCODING_PCM_16BIT))
+        processor.flush(AudioProcessor.StreamMetadata.DEFAULT)
+
+        // Simulate quiet ambient floor (amplitude ~300 out of 32767) over 4096 stereo frames
+        val frames = 4096
+        val pcm = ShortArray(frames * 2) { idx ->
+            if (idx % 2 == 0) ((idx % 29) * 18 - 250).toShort() else (-(idx % 23) * 20 + 220).toShort()
+        }
+        val beforeEnergy = pcm.takeLast(512).sumOf { kotlin.math.abs(it.toInt()) }
+        processor.processPcm16BufferInPlace(pcm, pcm.size, 2)
+        val afterEnergy = pcm.takeLast(512).sumOf { kotlin.math.abs(it.toInt()) }
+
+        assertTrue(
+            "Noise reduction should substantially attenuate stationary low-level hiss ($afterEnergy < $beforeEnergy)",
+            afterEnergy < beforeEnergy / 2
+        )
     }
 }

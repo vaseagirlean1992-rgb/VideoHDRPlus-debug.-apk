@@ -76,14 +76,78 @@ enum class AudioSpatialPreset(
     val spatialWidth: Float,
     val bassBoostDb: Float,
     val clarityDb: Float,
-    val masterGainDb: Float
+    val masterGainDb: Float,
+    val warmthDb: Float = 0f,
+    val airDb: Float = 0f,
+    val reverbMix: Float = 0f,
+    val vocalFocus: Float = 0f
 ) {
     ORIGINAL("Original", "PCM", 0f, 0f, 0f, 0f),
-    DOLBY_ATMOS_SURROUND("Atmos 3D Surround", "ATMOS", 0.85f, 4.0f, 3.5f, 1.5f),
-    CINEMA_BASS("Cinema Sub-Bass", "BASS+", 0.60f, 7.5f, 2.0f, 1.0f),
-    VOCAL_CLARITY("Dialog Clar", "VOICE", 0.30f, -1.5f, 5.5f, 2.0f),
-    CONCERT_WIDE("Scenă Largă", "360°", 1.0f, 3.0f, 4.0f, 1.0f)
+    DOLBY_ATMOS_SURROUND("Atmos 3D Surround", "ATMOS", 0.85f, 4.0f, 3.5f, 1.5f, 1.5f, 2.5f, 0.16f, 0f),
+    CINEMA_BASS("Cinema Sub-Bass", "BASS+", 0.65f, 7.5f, 2.0f, 1.0f, 2.5f, 1.5f, 0.12f, 0f),
+    VOCAL_CLARITY("Dialog & Voce Clară", "VOICE", 0.25f, -1.5f, 5.5f, 2.0f, 1.0f, 3.0f, 0.04f, 0.65f),
+    CONCERT_WIDE("Scenă Concert 360°", "360°", 1.0f, 3.5f, 4.0f, 1.0f, 1.5f, 3.5f, 0.28f, 0f),
+    STUDIO_CLEAN_MASTER("Studio Clean Master", "STUDIO", 0.55f, 2.5f, 3.8f, 1.5f, 1.5f, 3.2f, 0.08f, 0.20f)
 }
+
+enum class AudioExportFormat(
+    val label: String,
+    val extension: String,
+    val mimeType: String,
+    val shortBadge: String
+) {
+    M4A_AAC("M4A · AAC Dolby Atmos", "m4a", "audio/mp4", "M4A AAC"),
+    WAV_LOSSLESS("WAV · Lossless Studio", "wav", "audio/wav", "WAV PCM"),
+    OGG_OPUS("OGG · Opus Hi-Fi", "ogg", "audio/ogg", "OGG OPUS")
+}
+
+enum class AudioBitratePreset(val label: String, val bps: Int) {
+    KBPS_320("320 kbps HD", 320_000),
+    KBPS_384("384 kbps Pro", 384_000),
+    KBPS_512("512 kbps Ultra", 512_000),
+    LOSSLESS("1536+ kbps Lossless", 1_536_000)
+}
+
+enum class AudioSampleRatePreset(val label: String, val hz: Int) {
+    SR_44100("44.1 kHz", 44_100),
+    SR_48000("48 kHz Studio", 48_000),
+    SR_96000("96 kHz Hi-Res", 96_000)
+}
+
+data class AudioEditState(
+    val sourceUri: Uri? = null,
+    val sourceName: String = "",
+    val sourceFormatLabel: String = "",
+    val sourceBitrateKbps: Int = 0,
+    val sourceSampleRateHz: Int = 48_000,
+    val sourceChannels: Int = 2,
+    val sourceFileSizeBytes: Long = 0L,
+    val durationMs: Long = 0L,
+    val trimStartMs: Long = 0L,
+    val trimEndMs: Long = 0L,
+    val upscaleMode: UpscaleMode = UpscaleMode.AUTO,
+    val autoSummary: String = "",
+    val audioPreset: AudioSpatialPreset = AudioSpatialPreset.DOLBY_ATMOS_SURROUND,
+    val exportFormat: AudioExportFormat = AudioExportFormat.M4A_AAC,
+    val bitratePreset: AudioBitratePreset = AudioBitratePreset.KBPS_320,
+    val sampleRatePreset: AudioSampleRatePreset = AudioSampleRatePreset.SR_48000,
+    val noiseReductionStrength: Float = 0.55f,
+    val deHumEnabled: Boolean = true,
+    val hiResRestoreStrength: Float = 0.65f,
+    val spatialWidth: Float = 0.85f,
+    val bassBoostDb: Float = 4.0f,
+    val warmthDb: Float = 1.5f,
+    val clarityDb: Float = 3.5f,
+    val airDb: Float = 2.5f,
+    val reverbMix: Float = 0.14f,
+    val vocalFocusStrength: Float = 0f,
+    val masterGainDb: Float = 1.5f,
+    val balance: Float = 0f,
+    val playbackSpeed: Float = 1.0f,
+    val fadeInMs: Int = 0,
+    val fadeOutMs: Int = 0,
+    val loudnessNormalize: Boolean = true
+)
 
 enum class PhotoExportFormat(val label: String, val extension: String, val mimeType: String) {
     ULTRA_HDR_JPEG("Ultra HDR JPEG", "jpg", "image/jpeg"),
@@ -211,6 +275,7 @@ data class InspectedMediaInfo(
     val audioCodec: String,
     val audioChannels: Int,
     val audioSampleRateHz: Int,
+    val audioBitrateBps: Int = 0,
     val isDolbyAtmosOrMultiChannel: Boolean,
     val hasUltraHdrGainmap: Boolean
 )
@@ -236,7 +301,8 @@ sealed interface ExportUiState {
         val outputUri: Uri,
         val fileName: String,
         val summary: String,
-        val isVideo: Boolean
+        val isVideo: Boolean,
+        val isAudio: Boolean = false
     ) : ExportUiState
     data class Error(val message: String) : ExportUiState
 }

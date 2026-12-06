@@ -226,7 +226,7 @@ fun ExportStatusDialog(
     state: ExportUiState,
     onCancel: () -> Unit,
     onDismiss: () -> Unit,
-    onShare: (Uri, Boolean) -> Unit
+    onShare: (Uri, Boolean, Boolean) -> Unit
 ) {
     AnimatedVisibility(visible = state !is ExportUiState.Idle) {
         when (state) {
@@ -318,7 +318,7 @@ fun ExportStatusDialog(
                     },
                     confirmButton = {
                         Button(
-                            onClick = { onShare(state.outputUri, state.isVideo) },
+                            onClick = { onShare(state.outputUri, state.isVideo, state.isAudio) },
                             colors = ButtonDefaults.buttonColors(containerColor = HdrAmber),
                             modifier = Modifier.testTag("share_export_button")
                         ) {
@@ -385,9 +385,13 @@ fun formatFileSize(bytes: Long): String {
     return if (mb >= 1.0) "${((mb * 10.0).roundToInt() / 10.0)} MB" else "${(bytes / 1024L)} KB"
 }
 
-fun shareExportedUri(context: Context, uri: Uri, isVideo: Boolean) {
+fun shareExportedUri(context: Context, uri: Uri, isVideo: Boolean, isAudio: Boolean = false) {
     val intent = Intent(Intent.ACTION_SEND).apply {
-        type = if (isVideo) "video/*" else "image/*"
+        type = when {
+            isAudio -> "audio/*"
+            isVideo -> "video/*"
+            else -> "image/*"
+        }
         putExtra(Intent.EXTRA_STREAM, uri)
         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
     }

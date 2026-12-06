@@ -19,6 +19,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AudioFile
 import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.HdrOn
 import androidx.compose.material.icons.rounded.MovieCreation
 import androidx.compose.material.icons.rounded.PhotoLibrary
@@ -59,6 +60,7 @@ fun FormatInspectorScreen(
     onPickAnyMedia: () -> Unit,
     onEditInVideoStudio: (InspectedMediaInfo) -> Unit,
     onEditInPhotoStudio: (InspectedMediaInfo) -> Unit,
+    onEditInAudioStudio: (InspectedMediaInfo) -> Unit,
     modifier: Modifier = Modifier
 ) {
     Box(
@@ -127,12 +129,13 @@ fun FormatInspectorScreen(
                     InspectedDetailsCard(
                         info = inspectedInfo,
                         onOpenEditor = {
-                            if (inspectedInfo.mediaKind == MediaKind.PHOTO) {
-                                onEditInPhotoStudio(inspectedInfo)
-                            } else if (inspectedInfo.mediaKind == MediaKind.VIDEO) {
-                                onEditInVideoStudio(inspectedInfo)
+                            when (inspectedInfo.mediaKind) {
+                                MediaKind.PHOTO -> onEditInPhotoStudio(inspectedInfo)
+                                MediaKind.VIDEO -> onEditInVideoStudio(inspectedInfo)
+                                MediaKind.AUDIO -> onEditInAudioStudio(inspectedInfo)
                             }
-                        }
+                        },
+                        onOpenAudioExtractor = { onEditInAudioStudio(inspectedInfo) }
                     )
                 }
             }
@@ -147,7 +150,8 @@ fun FormatInspectorScreen(
 @Composable
 private fun InspectedDetailsCard(
     info: InspectedMediaInfo,
-    onOpenEditor: () -> Unit
+    onOpenEditor: () -> Unit,
+    onOpenAudioExtractor: () -> Unit
 ) {
     Surface(
         shape = RoundedCornerShape(20.dp),
@@ -214,34 +218,54 @@ private fun InspectedDetailsCard(
                 }
                 SpecRow("Codec Audio", info.audioCodec)
                 SpecRow("Canale & Rată", "${info.audioChannels} ch · ${info.audioSampleRateHz} Hz")
+                if (info.audioBitrateBps > 0) {
+                    SpecRow("Bitrate Audio", "${info.audioBitrateBps / 1000} kbps")
+                }
             }
 
-            if (info.mediaKind != MediaKind.AUDIO) {
-                Button(
-                    onClick = onOpenEditor,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = HdrAmber,
-                        contentColor = ObsidianBg
-                    ),
+            Button(
+                onClick = onOpenEditor,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = if (info.mediaKind == MediaKind.AUDIO) DolbyCyan else HdrAmber,
+                    contentColor = ObsidianBg
+                ),
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+                    .testTag("inspector_open_in_editor_button")
+            ) {
+                Icon(
+                    imageVector = when (info.mediaKind) {
+                        MediaKind.PHOTO -> Icons.Rounded.PhotoLibrary
+                        MediaKind.VIDEO -> Icons.Rounded.MovieCreation
+                        MediaKind.AUDIO -> Icons.Rounded.GraphicEq
+                    },
+                    contentDescription = null
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = when (info.mediaKind) {
+                        MediaKind.PHOTO -> "Deschide în Studio Foto HDR"
+                        MediaKind.VIDEO -> "Deschide în Studio Video 4K"
+                        MediaKind.AUDIO -> "Masterizează în Studio Audio Atmos"
+                    },
+                    fontWeight = FontWeight.Bold
+                )
+            }
+
+            if (info.mediaKind == MediaKind.VIDEO && info.audioChannels > 0) {
+                OutlinedButton(
+                    onClick = onOpenAudioExtractor,
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(48.dp)
-                        .testTag("inspector_open_in_editor_button")
+                        .height(46.dp)
+                        .testTag("inspector_extract_audio_button")
                 ) {
-                    Icon(
-                        imageVector = if (info.mediaKind == MediaKind.PHOTO) Icons.Rounded.PhotoLibrary else Icons.Rounded.MovieCreation,
-                        contentDescription = null
-                    )
+                    Icon(Icons.Rounded.GraphicEq, contentDescription = null)
                     Spacer(Modifier.width(8.dp))
-                    Text(
-                        text = if (info.mediaKind == MediaKind.PHOTO) {
-                            "Deschide în Studio Foto HDR"
-                        } else {
-                            "Deschide în Studio Video 4K"
-                        },
-                        fontWeight = FontWeight.Bold
-                    )
+                    Text("Extrage & Masterizează Audio Dolby Atmos")
                 }
             }
         }

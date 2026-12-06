@@ -64,8 +64,10 @@ jobs:
 
           SIGN_SHA256=$(keytool -list -v -keystore debug.keystore -storepass android | awk '/SHA256:/{print $2; exit}')
           RUN_NUM="${GITHUB_RUN_NUMBER:-1}"
+          BUILD_STEP=$(( ($(date +%s) / 10) - 179610000 ))
+          if [ "$BUILD_STEP" -lt 1 ]; then BUILD_STEP=1; fi
           echo "sign_sha256=$SIGN_SHA256" >> "$GITHUB_OUTPUT"
-          echo "version_code=$((100 + RUN_NUM))" >> "$GITHUB_OUTPUT"
+          echo "version_code=$((10000 + BUILD_STEP))" >> "$GITHUB_OUTPUT"
           echo "version_name=1.0.${RUN_NUM}" >> "$GITHUB_OUTPUT"
 
           if [ ! -f .env ]; then
