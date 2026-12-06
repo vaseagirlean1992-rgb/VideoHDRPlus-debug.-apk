@@ -6,7 +6,10 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
+import android.media.MediaCodecList
+import android.media.MediaExtractor
 import android.media.MediaFormat
+import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
@@ -14,6 +17,8 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.provider.MediaStore
+import com.arthenica.ffmpegkit.FFmpegKit
+import com.arthenica.ffmpegkit.ReturnCode
 import androidx.media3.common.ColorInfo
 import androidx.media3.common.Format
 import androidx.media3.common.MediaItem
@@ -180,8 +185,17 @@ class VideoExportEngine(private val context: Context) {
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private var activeTransformer: Transformer? = null
+    @Volatile
+    private var activeFfmpegSessionId: Long? = null
+    @Volatile
+    private var isExportCancelled: Boolean = false
 
     fun cancelActiveExport() {
+        isExportCancelled = true
+        activeFfmpegSessionId?.let { sessionId ->
+            activeFfmpegSessionId = null
+            runCatching { FFmpegKit.cancel(sessionId) }
+        }
         mainHandler.post {
             activeTransformer?.cancel()
             activeTransformer = null
@@ -192,6 +206,7 @@ class VideoExportEngine(private val context: Context) {
         state: VideoEditState,
         onProgress: (Int, String, String) -> Unit
     ): Result<VideoExportOutput> {
+        isExportCancelled = false
         val sourceUri = state.sourceUri
             ?: return Result.failure(IllegalArgumentException("Niciun videoclip selectat."))
 
@@ -273,8 +288,129 @@ class VideoExportEngine(private val context: Context) {
             last4kRuntimeError = "${config.codecName}: ${err?.cause?.message ?: err?.message ?: "eroare"}"
         }
 
-        // Fallback ONLY if no encoder on this device supports 3840x2160 at configure or runtime
-        if (attemptResult.isFailure) {
+        // === HYBRID 4K UHD PIPELINE (GPU HDR+ + Dolby Atmos Master -> FFmpeg 4K UHD Software Encode) ===
+        // Triggered automatically on chipsets whose MediaCodec HW/SW caps below 3840x2160 (e.g. 2560x1440 MediaTek).
+        if (attemptResult.isFailure && !isExportCancelled) {
+            val masterFile = File(context.cacheDir, "master_qhd_${System.currentTimeMillis()}.mp4")
+            if (masterFile.exists()) masterFile.delete()
+            val intermediateBitrate = maxOf(rawTargetBitrate, 22_000_000)
+
+            onProgress(4, "Pasul 1/2: Randare GPU HDR+ & Dolby Atmos...", "")
+            val masterRes = runDefaultFactoryAttempt(
+                state = state,
+                sourceUri = sourceUri,
+                outputFile = masterFile,
+                overrideVideoMime = null,
+                forceSdrToneMap = false,
+                allowFallback = true,
+                allowFormatFallback = true,
+                enableVbrOverride = state.highEfficiencyVbr,
+                overrideBitrateBps = intermediateBitrate,
+                stagePrefix = "Pas 1/2 GPU HDR+",
+                onProgress = { pct, stage, eta ->
+                    val scaledPct = (4 + (pct * 32) / 100).coerceIn(4, 36)
+                    onProgress(scaledPct, stage, eta)
+                }
+            ).let { firstPass ->
+                if (firstPass.isSuccess) {
+                    firstPass
+                } else {
+                    if (masterFile.exists()) masterFile.delete()
+                    runDefaultFactoryAttempt(
+                        state = state,
+                        sourceUri = sourceUri,
+                        outputFile = masterFile,
+                        overrideVideoMime = MimeTypes.VIDEO_H264,
+                        forceSdrToneMap = true,
+                        allowFallback = true,
+                        allowFormatFallback = true,
+                        enableVbrOverride = false,
+                        overrideBitrateBps = intermediateBitrate,
+                        stagePrefix = "Pas 1/2 GPU HDR+",
+                        onProgress = { pct, stage, eta ->
+                            val scaledPct = (4 + (pct * 32) / 100).coerceIn(4, 36)
+                            onProgress(scaledPct, stage, eta)
+                        }
+                    )
+                }
+            }
+
+            if (masterRes.isSuccess && !isExportCancelled && masterFile.exists() && masterFile.length() > 1024L) {
+                val masterTrack = withContext(Dispatchers.IO) { inspectMp4VideoTrack(masterFile) }
+                val masterDurationMs = masterTrack?.durationMs?.takeIf { it > 0L }
+                    ?: (VideoSizeOptimizer.effectiveDurationSeconds(state) * 1000.0).toLong().coerceAtLeast(1000L)
+                val ffmpegBitrateBps = if (state.fileSizeTargetPreset == FileSizeTargetPreset.UNLIMITED) {
+                    maxOf(rawTargetBitrate, 12_000_000)
+                } else {
+                    rawTargetBitrate
+                }
+                val preferHevcSw = state.codecPreset == VideoCodecPreset.HEVC_H265 && masterDurationMs <= 15_000L
+                val sharpen = !state.fastTurboExport && state.detailSharpness > 0.05f
+
+                onProgress(38, "Pasul 2/2: Masterizare 4K UHD (${targetW}×${targetH}p)...", "")
+                if (tempFile.exists()) tempFile.delete()
+
+                var ffmpegRes = runFfmpeg4kUpscale(
+                    inputFile = masterFile,
+                    outputFile = tempFile,
+                    targetW = targetW,
+                    targetH = targetH,
+                    bitrateBps = ffmpegBitrateBps,
+                    durationMs = masterDurationMs,
+                    useHevc = preferHevcSw,
+                    useHdr10 = preferHevcSw && (masterTrack?.isHdr10Bit == true),
+                    sharpen = sharpen,
+                    stagePrefix = "Pas 2/2 Codare 4K UHD (${targetW}×${targetH}p)",
+                    onProgress = onProgress
+                )
+
+                if (ffmpegRes.isFailure && preferHevcSw && !isExportCancelled) {
+                    if (tempFile.exists()) tempFile.delete()
+                    ffmpegRes = runFfmpeg4kUpscale(
+                        inputFile = masterFile,
+                        outputFile = tempFile,
+                        targetW = targetW,
+                        targetH = targetH,
+                        bitrateBps = ffmpegBitrateBps,
+                        durationMs = masterDurationMs,
+                        useHevc = false,
+                        useHdr10 = false,
+                        sharpen = sharpen,
+                        stagePrefix = "Pas 2/2 Codare 4K UHD (${targetW}×${targetH}p)",
+                        onProgress = onProgress
+                    )
+                }
+
+                masterFile.delete()
+
+                if (ffmpegRes.isSuccess && tempFile.exists() && tempFile.length() > 1024L) {
+                    val finalTrack = withContext(Dispatchers.IO) { inspectMp4VideoTrack(tempFile) }
+                    val finalW = finalTrack?.width?.takeIf { it > 0 } ?: targetW
+                    val finalH = finalTrack?.height?.takeIf { it > 0 } ?: targetH
+                    val finalCodec = finalTrack?.codecTag ?: if (preferHevcSw) "HEVC" else "H.264"
+                    val finalHdr10 = finalTrack?.isHdr10Bit ?: false
+                    attemptResult = Result.success(
+                        TransformerAttemptOutcome(
+                            width = finalW,
+                            height = finalH,
+                            codecTag = finalCodec,
+                            isHdr10Bit = finalHdr10,
+                            note = "Export 4K UHD hibrid (GPU HDR+ + Motor 4K Software · codec HW telefon limitat la ${probe.maxSupportedSummary})"
+                        )
+                    )
+                } else {
+                    val ffErr = ffmpegRes.exceptionOrNull()?.message.orEmpty()
+                    if (ffErr.isNotBlank()) {
+                        last4kRuntimeError = if (last4kRuntimeError.isBlank()) ffErr else "$last4kRuntimeError | FFmpeg: $ffErr"
+                    }
+                }
+            } else {
+                masterFile.delete()
+            }
+        }
+
+        // Last-resort fallback ONLY if both MediaCodec 4K and FFmpeg 4K failed (never after user cancel)
+        if (attemptResult.isFailure && !isExportCancelled) {
             val fallbackDiagnostic = buildString {
                 append("Limită codec telefon: ${probe.diagnosticDetails}")
                 if (last4kRuntimeError.isNotBlank()) {
@@ -298,7 +434,7 @@ class VideoExportEngine(private val context: Context) {
             )
         }
 
-        if (attemptResult.isFailure && requestedMime != MimeTypes.VIDEO_H264) {
+        if (attemptResult.isFailure && !isExportCancelled && requestedMime != MimeTypes.VIDEO_H264) {
             val fallbackDiagnostic = buildString {
                 append("Limită codec telefon: ${probe.diagnosticDetails}")
                 if (last4kRuntimeError.isNotBlank()) {
@@ -361,9 +497,18 @@ class VideoExportEngine(private val context: Context) {
             }
         }
 
+        val allDeviceCodecs = MediaCodecList(MediaCodecList.ALL_CODECS).codecInfos
+            .filter { info ->
+                info.isEncoder && (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q || !info.isAlias)
+            }
+
         val encodersByMime = mimeOrder.associateWith { mime ->
-            EncoderUtil.getSupportedEncoders(mime)
+            val media3List = EncoderUtil.getSupportedEncoders(mime)
                 .filter { info -> Build.VERSION.SDK_INT < Build.VERSION_CODES.Q || !info.isAlias }
+            val extraList = allDeviceCodecs.filter { info ->
+                info.supportedTypes.any { it.equals(mime, ignoreCase = true) }
+            }
+            (media3List + extraList).distinctBy { it.name }
         }
 
         // Record true device codec max resolution for diagnostic transparency
@@ -371,8 +516,17 @@ class VideoExportEngine(private val context: Context) {
             list.forEach { info ->
                 runCatching {
                     val vc = info.getCapabilitiesForType(mime).videoCapabilities ?: return@runCatching
-                    val maxW = vc.supportedWidths.upper
-                    val maxH = vc.getSupportedHeightsFor(maxW).upper
+                    val (maxW, maxH) = when {
+                        vc.isSizeSupported(3840, 2160) -> 3840 to 2160
+                        vc.isSizeSupported(2560, 1440) -> 2560 to 1440
+                        vc.isSizeSupported(1920, 1080) -> 1920 to 1080
+                        vc.isSizeSupported(1280, 720) -> 1280 to 720
+                        else -> {
+                            val w = vc.supportedWidths.upper
+                            val h = vc.getSupportedHeightsFor(w).upper
+                            w to h
+                        }
+                    }
                     val hwTag = if (EncoderUtil.isHardwareAccelerated(info, mime)) "HW" else "SW"
                     val shortMime = when (mime) {
                         MimeTypes.VIDEO_H265 -> "HEVC"
@@ -380,9 +534,7 @@ class VideoExportEngine(private val context: Context) {
                         MimeTypes.VIDEO_AV1 -> "AV1"
                         else -> mime
                     }
-                    if (capsSummaryParts.size < 4) {
-                        capsSummaryParts.add("$shortMime($hwTag):${maxW}×${maxH}")
-                    }
+                    capsSummaryParts.add("$shortMime($hwTag):${maxW}×${maxH}")
                     if (maxW * maxH > bestMaxArea) {
                         bestMaxArea = maxW * maxH
                         bestMaxLabel = "${maxW}×${maxH}"
@@ -391,6 +543,7 @@ class VideoExportEngine(private val context: Context) {
             }
         }
 
+        val bucketFailures = mutableListOf<String>()
         for (bucket in buckets) {
             val allForMime = encodersByMime[bucket.mime].orEmpty()
             val candidates = if (bucket.isHw) {
@@ -426,16 +579,19 @@ class VideoExportEngine(private val context: Context) {
                 if (probed != null) {
                     working.add(probed)
                     break // 1 verified config per bucket is enough, keep backup buckets in list
+                } else if (failReason.isNotBlank() && bucketFailures.size < 3 && !bucket.useHdr) {
+                    bucketFailures.add(failReason)
                 } else if (failReason.isNotBlank() && lastProbeFailure.isBlank()) {
                     lastProbeFailure = failReason
                 }
             }
         }
 
+        val failureSummary = bucketFailures.joinToString("; ").ifBlank { lastProbeFailure }
         val details = buildString {
-            append(capsSummaryParts.joinToString(", ").ifBlank { bestMaxLabel })
-            if (working.isEmpty() && lastProbeFailure.isNotBlank()) {
-                append(" · Respins 4K ($lastProbeFailure)")
+            append(capsSummaryParts.distinct().joinToString(", ").ifBlank { bestMaxLabel })
+            if (working.isEmpty() && failureSummary.isNotBlank()) {
+                append(" · Respins 4K ($failureSummary)")
             }
         }
 
@@ -591,6 +747,147 @@ class VideoExportEngine(private val context: Context) {
         }
     }
 
+    private suspend fun runFfmpeg4kUpscale(
+        inputFile: File,
+        outputFile: File,
+        targetW: Int,
+        targetH: Int,
+        bitrateBps: Int,
+        durationMs: Long,
+        useHevc: Boolean,
+        useHdr10: Boolean,
+        sharpen: Boolean,
+        stagePrefix: String,
+        onProgress: (Int, String, String) -> Unit
+    ): Result<Unit> = suspendCancellableCoroutine { continuation ->
+        val args = buildFfmpeg4kCommandArgs(
+            inputPath = inputFile.absolutePath,
+            outputPath = outputFile.absolutePath,
+            targetW = targetW,
+            targetH = targetH,
+            bitrateBps = bitrateBps,
+            useHevc = useHevc,
+            useHdr10 = useHdr10,
+            sharpen = sharpen
+        )
+        val startMs = SystemClock.elapsedRealtime()
+        val session = FFmpegKit.executeWithArgumentsAsync(
+            args,
+            { completedSession ->
+                activeFfmpegSessionId = null
+                if (continuation.isActive) {
+                    if (ReturnCode.isSuccess(completedSession.returnCode) &&
+                        outputFile.exists() &&
+                        outputFile.length() > 1024L
+                    ) {
+                        continuation.resume(Result.success(Unit))
+                    } else {
+                        val tail = completedSession.allLogsAsString
+                            ?.lineSequence()
+                            ?.map { it.trim() }
+                            ?.filter { it.isNotBlank() }
+                            ?.toList()
+                            ?.takeLast(3)
+                            ?.joinToString(" | ")
+                            ?: "Cod FFmpeg: ${completedSession.returnCode}"
+                        continuation.resume(Result.failure(IllegalStateException(tail)))
+                    }
+                }
+            },
+            null,
+            { stats ->
+                val timeMs = stats.time.toDouble()
+                if (durationMs > 0L && timeMs > 0.0) {
+                    val fraction = (timeMs / durationMs.toDouble()).coerceIn(0.0, 1.0)
+                    val pct = (38 + (fraction * 58).toInt()).coerceIn(38, 96)
+                    val elapsedMs = (SystemClock.elapsedRealtime() - startMs).coerceAtLeast(1000L)
+                    val etaText = if (fraction >= 0.02) {
+                        val remMs = ((elapsedMs * (1.0 - fraction)) / fraction).toLong().coerceAtLeast(1000L)
+                        formatEta(remMs)
+                    } else {
+                        "Estimare timp..."
+                    }
+                    onProgress(pct, "$stagePrefix...", etaText)
+                }
+            }
+        )
+        activeFfmpegSessionId = session.sessionId
+        continuation.invokeOnCancellation {
+            activeFfmpegSessionId = null
+            runCatching { FFmpegKit.cancel(session.sessionId) }
+        }
+    }
+
+    private data class Mp4TrackInfo(
+        val width: Int,
+        val height: Int,
+        val codecTag: String,
+        val isHdr10Bit: Boolean,
+        val durationMs: Long
+    )
+
+    private fun inspectMp4VideoTrack(file: File): Mp4TrackInfo? {
+        var width = 0
+        var height = 0
+        var codecTag = "HEVC"
+        var isHdr10 = false
+        var durationMs = 0L
+        val extractor = MediaExtractor()
+        try {
+            extractor.setDataSource(file.absolutePath)
+            for (i in 0 until extractor.trackCount) {
+                val fmt = extractor.getTrackFormat(i)
+                val mime = fmt.getString(MediaFormat.KEY_MIME) ?: continue
+                if (mime.startsWith("video/")) {
+                    val rawW = if (fmt.containsKey(MediaFormat.KEY_WIDTH)) fmt.getInteger(MediaFormat.KEY_WIDTH) else 0
+                    val rawH = if (fmt.containsKey(MediaFormat.KEY_HEIGHT)) fmt.getInteger(MediaFormat.KEY_HEIGHT) else 0
+                    val rot = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && fmt.containsKey(MediaFormat.KEY_ROTATION)) {
+                        fmt.getInteger(MediaFormat.KEY_ROTATION)
+                    } else {
+                        0
+                    }
+                    if (rot == 90 || rot == 270) {
+                        width = rawH
+                        height = rawW
+                    } else {
+                        width = rawW
+                        height = rawH
+                    }
+                    codecTag = when {
+                        mime.contains("hevc", ignoreCase = true) || mime.contains("h265", ignoreCase = true) -> "HEVC"
+                        mime.contains("av01", ignoreCase = true) -> "AV1"
+                        mime.contains("avc", ignoreCase = true) -> "H.264"
+                        else -> mime.substringAfter('/').uppercase()
+                    }
+                    val transfer = if (fmt.containsKey(MediaFormat.KEY_COLOR_TRANSFER)) {
+                        fmt.getInteger(MediaFormat.KEY_COLOR_TRANSFER)
+                    } else {
+                        -1
+                    }
+                    isHdr10 = transfer == MediaFormat.COLOR_TRANSFER_ST2084 || transfer == MediaFormat.COLOR_TRANSFER_HLG
+                    if (fmt.containsKey(MediaFormat.KEY_DURATION)) {
+                        durationMs = fmt.getLong(MediaFormat.KEY_DURATION) / 1000L
+                    }
+                    break
+                }
+            }
+        } catch (_: Exception) {
+        } finally {
+            runCatching { extractor.release() }
+        }
+        if (durationMs <= 0L) {
+            val mmr = MediaMetadataRetriever()
+            try {
+                mmr.setDataSource(file.absolutePath)
+                durationMs = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+            } catch (_: Exception) {
+            } finally {
+                runCatching { mmr.release() }
+            }
+        }
+        return if (width > 0 && height > 0) Mp4TrackInfo(width, height, codecTag, isHdr10, durationMs) else null
+    }
+
     private suspend fun runDefaultFactoryAttempt(
         state: VideoEditState,
         sourceUri: Uri,
@@ -600,12 +897,13 @@ class VideoExportEngine(private val context: Context) {
         allowFallback: Boolean,
         allowFormatFallback: Boolean,
         enableVbrOverride: Boolean,
+        overrideBitrateBps: Int? = null,
         stagePrefix: String,
         successNote: String = "",
         onProgress: (Int, String, String) -> Unit
     ): Result<TransformerAttemptOutcome> {
         val videoMime = overrideVideoMime ?: state.codecPreset.mimeType
-        val targetBitrate = VideoSizeOptimizer.computeEffectiveVideoBitrateBps(state)
+        val targetBitrate = overrideBitrateBps ?: VideoSizeOptimizer.computeEffectiveVideoBitrateBps(state)
         val encoderSettingsBuilder = VideoEncoderSettings.Builder()
             .setBitrate(targetBitrate)
             .setiFrameIntervalSeconds(1f)
@@ -1049,6 +1347,81 @@ class VideoExportEngine(private val context: Context) {
                 isPortraitSource -> targetH to targetW
                 else -> targetW to targetH
             }
+        }
+
+        fun buildFfmpeg4kCommandArgs(
+            inputPath: String,
+            outputPath: String,
+            targetW: Int,
+            targetH: Int,
+            bitrateBps: Int,
+            useHevc: Boolean,
+            useHdr10: Boolean,
+            sharpen: Boolean
+        ): Array<String> {
+            val safeBitrate = bitrateBps.coerceIn(2_000_000, 45_000_000)
+            val maxRate = (safeBitrate * 1.35).toLong()
+            val bufSize = safeBitrate * 2L
+            val filterChain = buildString {
+                append("scale=${targetW}:${targetH}:force_original_aspect_ratio=decrease:flags=lanczos")
+                append(",scale=trunc(iw/2)*2:trunc(ih/2)*2")
+                if (sharpen) {
+                    append(",unsharp=3:3:0.30:3:3:0.0")
+                }
+                append(",setsar=1")
+            }
+
+            return buildList {
+                add("-y")
+                add("-i")
+                add(inputPath)
+                add("-map")
+                add("0:v:0")
+                add("-map")
+                add("0:a?")
+                add("-vf")
+                add(filterChain)
+                if (useHevc) {
+                    add("-c:v")
+                    add("libx265")
+                    add("-preset")
+                    add("ultrafast")
+                    add("-tag:v")
+                    add("hvc1")
+                    add("-pix_fmt")
+                    add(if (useHdr10) "yuv420p10le" else "yuv420p")
+                    add("-x265-params")
+                    add(
+                        if (useHdr10) {
+                            "log-level=error:hdr-opt=1:repeat-headers=1:colorprim=bt2020:transfer=smpte2084:colormatrix=bt2020nc"
+                        } else {
+                            "log-level=error"
+                        }
+                    )
+                } else {
+                    add("-c:v")
+                    add("libx264")
+                    add("-preset")
+                    add("ultrafast")
+                    add("-pix_fmt")
+                    add("yuv420p")
+                }
+                add("-b:v")
+                add(safeBitrate.toString())
+                add("-maxrate")
+                add(maxRate.toString())
+                add("-bufsize")
+                add(bufSize.toString())
+                add("-g")
+                add("48")
+                add("-c:a")
+                add("copy")
+                add("-movflags")
+                add("+faststart")
+                add("-threads")
+                add("0")
+                add(outputPath)
+            }.toTypedArray()
         }
     }
 }

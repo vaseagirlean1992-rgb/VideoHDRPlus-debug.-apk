@@ -187,10 +187,10 @@ private class UpscaleEnhanceShaderProgram(
                 if (uHdrPop > 0.01) {
                     float lumaWeights = dot(rgb, vec3(0.2627, 0.6780, 0.0593));
                     if (uIsHdrInput < 0.5) {
-                        // Smooth toe-preserving shadow lift: boosts dark detail (0.04..0.38) while keeping 0.0 pure black
-                        float shadowBand = smoothstep(0.01, 0.10, lumaWeights) * (1.0 - smoothstep(0.18, 0.58, lumaWeights));
-                        float shadowGain = 1.0 + (0.42 * uHdrPop) * shadowBand;
-                        rgb = rgb * shadowGain;
+                        // Smooth toe-preserving shadow lift: boosts dark detail (0.004..0.55) while keeping 0.0 pure black
+                        float shadowBand = smoothstep(0.004, 0.04, lumaWeights) * (1.0 - smoothstep(0.20, 0.58, lumaWeights));
+                        float shadowGain = 1.0 + (0.62 * uHdrPop) * shadowBand;
+                        rgb = rgb * shadowGain + vec3(0.016 * uHdrPop) * shadowBand;
 
                         // Highlight compression + crisp mid-tone punch
                         float punch = 1.0 + 0.18 * uHdrPop;

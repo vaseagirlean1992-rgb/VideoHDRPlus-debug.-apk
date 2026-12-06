@@ -124,6 +124,7 @@ dependencies {
   implementation(libs.androidx.media3.inspector)
   implementation(libs.kotlinx.serialization.json)
   implementation(libs.jump3r)
+  implementation(libs.ffmpeg.kit.full.gpl)
   // implementation(libs.converter.moshi)
   // implementation(libs.firebase.ai)
   // Uncomment to use Firestore:

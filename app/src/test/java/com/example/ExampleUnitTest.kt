@@ -355,5 +355,34 @@ class ExampleUnitTest {
 
         val square4k = landscape4k.copy(aspectPreset = VideoAspectPreset.SQUARE_1_1)
         assertEquals(2160 to 2160, VideoExportEngine.computeExpectedOutputSize(square4k))
+
+        val h264Args = VideoExportEngine.buildFfmpeg4kCommandArgs(
+            inputPath = "/tmp/master.mp4",
+            outputPath = "/tmp/out_4k.mp4",
+            targetW = 3840,
+            targetH = 2160,
+            bitrateBps = 12_000_000,
+            useHevc = false,
+            useHdr10 = false,
+            sharpen = true
+        ).toList()
+        assertTrue(h264Args.contains("libx264"))
+        assertTrue(h264Args.contains("copy"))
+        assertTrue(h264Args.any { it.contains("scale=3840:2160") && it.contains("flags=lanczos") && it.contains("unsharp=") })
+
+        val hevcHdrArgs = VideoExportEngine.buildFfmpeg4kCommandArgs(
+            inputPath = "/tmp/master_hdr.mp4",
+            outputPath = "/tmp/out_4k_hdr.mp4",
+            targetW = 3840,
+            targetH = 2160,
+            bitrateBps = 14_000_000,
+            useHevc = true,
+            useHdr10 = true,
+            sharpen = false
+        ).toList()
+        assertTrue(hevcHdrArgs.contains("libx265"))
+        assertTrue(hevcHdrArgs.contains("yuv420p10le"))
+        assertTrue(hevcHdrArgs.contains("hvc1"))
+        assertTrue(hevcHdrArgs.any { it.contains("smpte2084") && it.contains("bt2020") })
     }
 }

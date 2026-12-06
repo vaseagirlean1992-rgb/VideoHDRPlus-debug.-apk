@@ -94,6 +94,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     val photoHasGainmap: StateFlow<Boolean> = _photoHasGainmap.asStateFlow()
 
     private var photoRenderJob: Job? = null
+    private var activeExportJob: Job? = null
 
     private val _inspectedInfo = MutableStateFlow<InspectedMediaInfo?>(null)
     val inspectedInfo: StateFlow<InspectedMediaInfo?> = _inspectedInfo.asStateFlow()
@@ -449,7 +450,8 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     fun exportVideo() {
         val current = _videoState.value
         if (current.sourceUri == null) return
-        viewModelScope.launch {
+        activeExportJob?.cancel()
+        activeExportJob = viewModelScope.launch {
             _exportState.value = ExportUiState.Processing(0, "Pregătire export 4K HDR...", "")
             val result = exportEngine.exportVideo(current) { pct, stage, eta ->
                 _exportState.value = ExportUiState.Processing(pct, stage, eta)
@@ -490,6 +492,8 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun cancelExport() {
+        activeExportJob?.cancel()
+        activeExportJob = null
         exportEngine.cancelActiveExport()
         audioExportEngine.cancelActiveExport()
         _exportState.value = ExportUiState.Idle
@@ -628,7 +632,8 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     fun exportAudio() {
         val current = _audioState.value
         if (current.sourceUri == null) return
-        viewModelScope.launch {
+        activeExportJob?.cancel()
+        activeExportJob = viewModelScope.launch {
             _exportState.value = ExportUiState.Processing(0, "Pregătire masterizare Dolby Atmos...", "")
             val result = audioExportEngine.exportAudio(current) { pct, stage, eta ->
                 _exportState.value = ExportUiState.Processing(pct, stage, eta)
