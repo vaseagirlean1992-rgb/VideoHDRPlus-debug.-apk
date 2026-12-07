@@ -2,6 +2,7 @@ package com.example
 
 import androidx.media3.common.C
 import androidx.media3.common.audio.AudioProcessor
+import com.example.media.ExportSessionManager
 import com.example.media.Mp3AtmosEncoder
 import com.example.media.PhotoRestorationEngine
 import com.example.media.ProtectedEllipse
@@ -15,6 +16,7 @@ import com.example.model.AudioExportFormat
 import com.example.model.AudioSpatialPreset
 import com.example.model.ColorLutPreset
 import com.example.model.ColorizeStyle
+import com.example.model.ExportUiState
 import com.example.model.FileSizeTargetPreset
 import com.example.model.HealSpot
 import com.example.model.PhotoEditState
@@ -380,5 +382,17 @@ class ExampleUnitTest {
             landscape2k.copy(targetBitrateMbps = smart2kMbps)
         )
         assertTrue("2K QHD perceptual quality ($qScore2k%) must remain high", qScore2k >= 82)
+    }
+
+    @Test
+    fun exportSessionManager_managesErrorAndDismissState() {
+        ExportSessionManager.dismissDialog()
+        assertEquals(ExportUiState.Idle, ExportSessionManager.exportState.value)
+
+        ExportSessionManager.reportError("Test eroare")
+        assertTrue(ExportSessionManager.exportState.value is ExportUiState.Error)
+
+        ExportSessionManager.dismissDialog()
+        assertEquals(ExportUiState.Idle, ExportSessionManager.exportState.value)
     }
 }

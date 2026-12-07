@@ -8,6 +8,7 @@ import androidx.lifecycle.viewModelScope
 import androidx.media3.common.util.UnstableApi
 import com.example.data.StudioHistoryStore
 import com.example.media.AudioExportEngine
+import com.example.media.ExportSessionManager
 import com.example.media.MediaInspector
 import com.example.media.PhotoProcessor
 import com.example.media.SpatialMasteringAudioProcessor
@@ -38,7 +39,6 @@ import com.example.model.VideoCodecPreset
 import com.example.model.VideoEditState
 import com.example.model.VideoResolutionPreset
 import com.example.ui.components.formatFileSize
-import java.util.UUID
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -94,13 +94,11 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     val photoHasGainmap: StateFlow<Boolean> = _photoHasGainmap.asStateFlow()
 
     private var photoRenderJob: Job? = null
-    private var activeExportJob: Job? = null
 
     private val _inspectedInfo = MutableStateFlow<InspectedMediaInfo?>(null)
     val inspectedInfo: StateFlow<InspectedMediaInfo?> = _inspectedInfo.asStateFlow()
 
-    private val _exportState = MutableStateFlow<ExportUiState>(ExportUiState.Idle)
-    val exportState: StateFlow<ExportUiState> = _exportState.asStateFlow()
+    val exportState: StateFlow<ExportUiState> = ExportSessionManager.exportState
 
     private val _isBusy = MutableStateFlow(false)
     val isBusy: StateFlow<Boolean> = _isBusy.asStateFlow()
@@ -422,7 +420,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 loadVideo(uri)
                 onReady()
             }.onFailure { err ->
-                _exportState.value = ExportUiState.Error(
+                ExportSessionManager.reportError(
                     err.localizedMessage ?: "Nu s-a putut genera clipul demo."
                 )
             }
@@ -438,7 +436,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 loadVideo(uri)
                 onReady()
             }.onFailure { err ->
-                _exportState.value = ExportUiState.Error(
+                ExportSessionManager.reportError(
                     err.localizedMessage ?: "Nu s-a putut genera clipul 480p."
                 )
             }
@@ -490,55 +488,11 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun exportVideo() {
-        val current = _videoState.value
-        if (current.sourceUri == null) return
-        activeExportJob?.cancel()
-        activeExportJob = viewModelScope.launch {
-            _exportState.value = ExportUiState.Processing(0, "Pregătire export ${current.resolutionPreset.label}...", "")
-            val result = exportEngine.exportVideo(current) { pct, stage, eta ->
-                _exportState.value = ExportUiState.Processing(pct, stage, eta)
-            }
-            result.onSuccess { output ->
-                val sizeLabel = if (output.fileSizeBytes > 0L) " · ${formatFileSize(output.fileSizeBytes)}" else ""
-                val resLabel = if (output.actualWidth > 0 && output.actualHeight > 0) {
-                    "${output.actualWidth}×${output.actualHeight}p"
-                } else {
-                    current.resolutionPreset.label
-                }
-                val hdrLabel = if (output.isHdr10Bit) "10-bit HDR" else if (current.hdrPopGain > 0.1f) "HDR+" else "SDR"
-                val summary = "$resLabel · ${output.actualCodecTag} $hdrLabel$sizeLabel · ${current.audioPreset.badge}"
-                _exportState.value = ExportUiState.Success(
-                    outputUri = output.uri,
-                    fileName = output.fileName,
-                    summary = summary,
-                    isVideo = true,
-                    detailNote = output.resolutionNote
-                )
-                historyStore.addRecentProject(
-                    RecentProjectRecord(
-                        id = UUID.randomUUID().toString(),
-                        title = output.fileName,
-                        uriString = output.uri.toString(),
-                        kind = MediaKind.VIDEO.name,
-                        badge = "${output.actualCodecTag} $hdrLabel · ${current.audioPreset.badge}",
-                        resolutionLabel = "$resLabel$sizeLabel",
-                        timestampMs = System.currentTimeMillis()
-                    )
-                )
-            }.onFailure { err ->
-                _exportState.value = ExportUiState.Error(
-                    err.localizedMessage ?: "Exportul video a eșuat."
-                )
-            }
-        }
+        ExportSessionManager.startVideoExport(appContext, _videoState.value)
     }
 
     fun cancelExport() {
-        activeExportJob?.cancel()
-        activeExportJob = null
-        exportEngine.cancelActiveExport()
-        audioExportEngine.cancelActiveExport()
-        _exportState.value = ExportUiState.Idle
+        ExportSessionManager.cancelExport(appContext)
     }
 
     fun loadAudio(uri: Uri) {
@@ -664,7 +618,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 loadAudio(uri)
                 onReady()
             }.onFailure { err ->
-                _exportState.value = ExportUiState.Error(
+                ExportSessionManager.reportError(
                     err.localizedMessage ?: "Nu s-a putut genera clipul audio demo."
                 )
             }
@@ -672,41 +626,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun exportAudio() {
-        val current = _audioState.value
-        if (current.sourceUri == null) return
-        activeExportJob?.cancel()
-        activeExportJob = viewModelScope.launch {
-            _exportState.value = ExportUiState.Processing(0, "Pregătire masterizare Dolby Atmos...", "")
-            val result = audioExportEngine.exportAudio(current) { pct, stage, eta ->
-                _exportState.value = ExportUiState.Processing(pct, stage, eta)
-            }
-            result.onSuccess { output ->
-                val sizeLabel = if (output.fileSizeBytes > 0L) " · ${formatFileSize(output.fileSizeBytes)}" else ""
-                val summary = "${output.actualFormat.shortBadge} · ${output.actualBitrateKbps} kbps · ${output.actualSampleRateHz / 1000} kHz · ${current.audioPreset.badge}$sizeLabel"
-                _exportState.value = ExportUiState.Success(
-                    outputUri = output.uri,
-                    fileName = output.fileName,
-                    summary = summary,
-                    isVideo = false,
-                    isAudio = true
-                )
-                historyStore.addRecentProject(
-                    RecentProjectRecord(
-                        id = UUID.randomUUID().toString(),
-                        title = output.fileName,
-                        uriString = output.uri.toString(),
-                        kind = MediaKind.AUDIO.name,
-                        badge = "${output.actualBitrateKbps} kbps · ${current.audioPreset.badge}",
-                        resolutionLabel = "${output.actualFormat.shortBadge}$sizeLabel",
-                        timestampMs = System.currentTimeMillis()
-                    )
-                )
-            }.onFailure { err ->
-                _exportState.value = ExportUiState.Error(
-                    err.localizedMessage ?: "Exportul audio a eșuat."
-                )
-            }
-        }
+        ExportSessionManager.startAudioExport(appContext, _audioState.value)
     }
 
     fun updatePhotoState(transform: (PhotoEditState) -> PhotoEditState) {
@@ -789,42 +709,11 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun exportPhoto() {
-        val current = _photoState.value
-        if (current.sourceUri == null) return
-        viewModelScope.launch {
-            _exportState.value = ExportUiState.Processing(5, "Pregătire randare foto HDR...")
-            val result = PhotoProcessor.exportPhotoToGallery(appContext, current) { pct, stage ->
-                _exportState.value = ExportUiState.Processing(pct, stage)
-            }
-            result.onSuccess { (uri, name) ->
-                val summary = "${current.resolutionPreset.label} · ${current.exportFormat.label}"
-                _exportState.value = ExportUiState.Success(
-                    outputUri = uri,
-                    fileName = name,
-                    summary = summary,
-                    isVideo = false
-                )
-                historyStore.addRecentProject(
-                    RecentProjectRecord(
-                        id = UUID.randomUUID().toString(),
-                        title = name,
-                        uriString = uri.toString(),
-                        kind = MediaKind.PHOTO.name,
-                        badge = current.exportFormat.extension.uppercase(),
-                        resolutionLabel = current.resolutionPreset.label,
-                        timestampMs = System.currentTimeMillis()
-                    )
-                )
-            }.onFailure { err ->
-                _exportState.value = ExportUiState.Error(
-                    err.localizedMessage ?: "Salvarea fotografiei a eșuat."
-                )
-            }
-        }
+        ExportSessionManager.startPhotoExport(appContext, _photoState.value)
     }
 
     fun dismissExportDialog() {
-        _exportState.value = ExportUiState.Idle
+        ExportSessionManager.dismissDialog()
     }
 
     fun clearHistory() {
@@ -836,7 +725,5 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     override fun onCleared() {
         super.onCleared()
         photoRenderJob?.cancel()
-        exportEngine.cancelActiveExport()
-        audioExportEngine.cancelActiveExport()
     }
 }

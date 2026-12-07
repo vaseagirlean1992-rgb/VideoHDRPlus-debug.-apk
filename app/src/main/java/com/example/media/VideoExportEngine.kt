@@ -750,7 +750,7 @@ class VideoExportEngine(private val context: Context) {
                             etaText
                         )
                     }
-                    if (!completed && progressState != Transformer.PROGRESS_STATE_NOT_STARTED) {
+                    if (!completed) {
                         mainHandler.postDelayed(this, 400L)
                     }
                 }

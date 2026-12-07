@@ -274,6 +274,11 @@ fun ExportStatusDialog(
                                     )
                                 }
                             }
+                            Text(
+                                text = "Ecran menținut activ · Continuă și în fundal",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = EmeraldOk
+                            )
                         }
                     },
                     confirmButton = {
