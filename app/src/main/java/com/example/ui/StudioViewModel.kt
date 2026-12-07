@@ -154,20 +154,22 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     ): VideoEditState {
         val minDim = minOf(info.width, info.height).takeIf { it > 0 } ?: 480
         val isLowRes = minDim <= 540
+        val isSubHd = minDim in 541..719
         val isMediumHd = minDim in 541..1080
-        val isLarge4Gb = VideoSizeOptimizer.isLarge4GbPlus(info.fileSizeBytes) || forceUnder2Gb
+        val isLarge4Gb = VideoSizeOptimizer.isLarge4GbPlus(info.fileSizeBytes) ||
+            (forceUnder2Gb && (info.fileSizeBytes <= 0L || info.fileSizeBytes >= 2_100_000_000L))
 
         val sharpness = when {
             isLowRes -> 0.72f
-            isMediumHd -> 0.45f
-            else -> 0.28f
+            isMediumHd -> 0.48f
+            else -> 0.34f
         }
         val denoise = when {
-            isLowRes -> 0.42f
-            isMediumHd -> 0.18f
-            else -> 0.10f
+            isLowRes -> 0.38f
+            isSubHd -> 0.08f
+            else -> 0f
         }
-        val hdrPop = if (isLowRes) 0.45f else 0.35f
+        val hdrPop = if (isLowRes) 0.38f else 0.28f
         val contrast = 0f
         val saturation = 0f
         val targetResolution = when {
@@ -187,7 +189,6 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             resolutionPreset = targetResolution,
             codecPreset = VideoCodecPreset.HEVC_H265
         )
-        val isLongMovie = info.durationMs >= 600_000L
         val targetPreset = if (isLarge4Gb) FileSizeTargetPreset.UNDER_2GB else FileSizeTargetPreset.UNLIMITED
 
         val baseState = VideoEditState(
@@ -200,7 +201,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             detailSharpness = sharpness,
             denoiseDeblock = denoise,
             targetBitrateMbps = bitrate,
-            fastTurboExport = isLongMovie,
+            fastTurboExport = false,
             fileSizeTargetPreset = targetPreset,
             customMaxSizeMb = 1920,
             highEfficiencyVbr = true,

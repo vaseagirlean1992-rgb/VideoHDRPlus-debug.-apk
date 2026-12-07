@@ -48,21 +48,30 @@ object VideoSizeOptimizer {
         resolutionPreset: VideoResolutionPreset,
         codecPreset: VideoCodecPreset
     ): Int {
+        val isDenseModernSource = sourceVideoCodec.contains("AV1", ignoreCase = true) ||
+            sourceVideoCodec.contains("VP9", ignoreCase = true) ||
+            sourceVideoCodec.contains("HEVC", ignoreCase = true) ||
+            sourceVideoCodec.contains("265", ignoreCase = true)
+        val isAv1Source = sourceVideoCodec.contains("AV1", ignoreCase = true)
+
         val codecFactor = when (codecPreset) {
-            VideoCodecPreset.AV1 -> 0.56
-            VideoCodecPreset.HEVC_H265 -> {
-                if (sourceVideoCodec.contains("HEVC", ignoreCase = true) ||
-                    sourceVideoCodec.contains("265", ignoreCase = true) ||
-                    sourceVideoCodec.contains("AV1", ignoreCase = true)
-                ) 0.90 else 0.68
+            VideoCodecPreset.AV1 -> if (isAv1Source) 1.05 else 0.56
+            VideoCodecPreset.HEVC_H265 -> when {
+                isAv1Source -> 1.65
+                isDenseModernSource -> 1.05
+                else -> 0.68
             }
-            VideoCodecPreset.AVC_H264 -> 1.08
+            VideoCodecPreset.AVC_H264 -> when {
+                isAv1Source -> 2.35
+                isDenseModernSource -> 1.55
+                else -> 1.08
+            }
         }
 
         if (sourceFileSizeBytes <= 0L || durationMs <= 0L) {
             val fallback = when (resolutionPreset) {
-                VideoResolutionPreset.UHD_4K -> 14.0
-                VideoResolutionPreset.QHD_2K -> 10.0
+                VideoResolutionPreset.UHD_4K -> 16.0
+                VideoResolutionPreset.QHD_2K -> 12.0
                 VideoResolutionPreset.ORIGINAL -> 12.0
                 VideoResolutionPreset.FHD_1080 -> 8.0
                 VideoResolutionPreset.HD_720 -> 4.0
@@ -91,10 +100,10 @@ object VideoSizeOptimizer {
 
         val idealMbps = sourceVideoMbps * detailMultiplier * codecFactor * fpsFactor * 1.15
         val minAllowed = when (resolutionPreset) {
-            VideoResolutionPreset.UHD_4K -> 6
-            VideoResolutionPreset.QHD_2K -> 5
-            VideoResolutionPreset.ORIGINAL -> 4
-            VideoResolutionPreset.FHD_1080 -> 3
+            VideoResolutionPreset.UHD_4K -> if (isAv1Source) 12 else 6
+            VideoResolutionPreset.QHD_2K -> if (isAv1Source) 9 else 6
+            VideoResolutionPreset.ORIGINAL -> if (isAv1Source) 6 else 4
+            VideoResolutionPreset.FHD_1080 -> if (isAv1Source) 6 else 3
             VideoResolutionPreset.HD_720 -> 2
         }
         val maxAllowed = when (resolutionPreset) {
@@ -111,10 +120,10 @@ object VideoSizeOptimizer {
         val userMbps = state.targetBitrateMbps.coerceIn(3, 80)
         val effectiveMbps = when (state.resolutionPreset) {
             VideoResolutionPreset.UHD_4K -> userMbps.toDouble()
-            VideoResolutionPreset.QHD_2K -> (userMbps * 0.85).coerceAtLeast(3.0)
-            VideoResolutionPreset.ORIGINAL -> (userMbps * 0.85).coerceAtLeast(3.0)
-            VideoResolutionPreset.FHD_1080 -> (userMbps * 0.65).coerceAtLeast(2.5)
-            VideoResolutionPreset.HD_720 -> (userMbps * 0.40).coerceAtLeast(1.8)
+            VideoResolutionPreset.QHD_2K -> userMbps.toDouble()
+            VideoResolutionPreset.ORIGINAL -> userMbps.toDouble()
+            VideoResolutionPreset.FHD_1080 -> (userMbps * 0.80).coerceAtLeast(3.0)
+            VideoResolutionPreset.HD_720 -> (userMbps * 0.50).coerceAtLeast(2.0)
         }
         return (effectiveMbps * 1_000_000.0).roundToInt()
     }

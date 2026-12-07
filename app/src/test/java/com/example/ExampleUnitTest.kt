@@ -395,4 +395,42 @@ class ExampleUnitTest {
         ExportSessionManager.dismissDialog()
         assertEquals(ExportUiState.Idle, ExportSessionManager.exportState.value)
     }
+
+    @Test
+    fun av1MovieTo2kHevc_preservesHighBitrateAndPostUpscaleSharpening() {
+        val movieBytes = (1.09 * 1024 * 1024 * 1024).toLong()
+        val movieDurationMs = 5_824_000L // 1h 37m 04s
+        val qhdSmartMbps = VideoSizeOptimizer.computeSmartTargetBitrateMbps(
+            sourceFileSizeBytes = movieBytes,
+            durationMs = movieDurationMs,
+            sourceWidth = 1920,
+            sourceHeight = 1036,
+            frameRate = 24f,
+            sourceVideoCodec = "AV1",
+            resolutionPreset = VideoResolutionPreset.QHD_2K,
+            codecPreset = VideoCodecPreset.HEVC_H265
+        )
+        assertTrue("1080p AV1 -> 2K QHD HEVC must get >= 9 Mbps (got $qhdSmartMbps)", qhdSmartMbps >= 9)
+
+        val state = VideoEditState(
+            sourceWidth = 1920,
+            sourceHeight = 1036,
+            sourceFileSizeBytes = movieBytes,
+            durationMs = movieDurationMs,
+            detailSharpness = 0.48f,
+            denoiseDeblock = 0f,
+            hdrPopGain = 0.28f,
+            fastTurboExport = true,
+            targetBitrateMbps = qhdSmartMbps,
+            resolutionPreset = VideoResolutionPreset.QHD_2K,
+            codecPreset = VideoCodecPreset.HEVC_H265,
+            fileSizeTargetPreset = FileSizeTargetPreset.UNLIMITED
+        )
+        assertEquals(qhdSmartMbps * 1_000_000, VideoSizeOptimizer.computeEffectiveVideoBitrateBps(state))
+
+        val effects = VideoEffectsFactory.buildVideoEffects(state, includeOutputResolution = true)
+        assertEquals(2, effects.size)
+        assertTrue(effects[0] is androidx.media3.effect.Presentation)
+        assertTrue(effects[1] is com.example.media.UpscaleEnhanceGlEffect)
+    }
 }

@@ -149,7 +149,7 @@ private class Direct4kEncoderFactory(
             setInteger(MediaFormat.KEY_COLOR_FORMAT, config.colorFormat)
             setInteger(MediaFormat.KEY_BIT_RATE, config.bitrateBps)
             setInteger(MediaFormat.KEY_FRAME_RATE, config.fps)
-            setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
+            setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2)
             config.bitrateMode?.let { setInteger(MediaFormat.KEY_BITRATE_MODE, it) }
             config.operatingRate?.let { setInteger(MediaFormat.KEY_OPERATING_RATE, it) }
             if (config.profile != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
@@ -616,9 +616,10 @@ class VideoExportEngine(private val context: Context) {
     ): Result<TransformerAttemptOutcome> {
         val videoMime = overrideVideoMime ?: state.codecPreset.mimeType
         val targetBitrate = overrideBitrateBps ?: VideoSizeOptimizer.computeEffectiveVideoBitrateBps(state)
+        val gopSec = if (state.fastTurboExport) 3f else 2f
         val encoderSettingsBuilder = VideoEncoderSettings.Builder()
             .setBitrate(targetBitrate)
-            .setiFrameIntervalSeconds(1f)
+            .setiFrameIntervalSeconds(gopSec)
             .setEncoderPerformanceParameters(
                 VideoEncoderSettings.RATE_UNSET,
                 VideoEncoderSettings.RATE_UNSET

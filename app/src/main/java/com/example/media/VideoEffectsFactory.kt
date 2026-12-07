@@ -36,50 +36,6 @@ object VideoEffectsFactory {
             )
         }
 
-        // In Turbo Export mode, skip 5-tap GPU neighborhood filtering to maximize hardware encoder throughput
-        val skipHeavyDetail = includeOutputResolution && state.fastTurboExport
-        val effectiveSharpness = if (skipHeavyDetail) 0f else state.detailSharpness
-        val effectiveDenoise = if (skipHeavyDetail) 0f else state.denoiseDeblock
-
-        val combinedBrightness = (state.brightness +
-            state.lutPreset.brightnessOffset * 0.6f)
-            .coerceIn(-0.65f, 0.65f)
-
-        val combinedContrast = (state.contrast * 0.65f +
-            state.lutPreset.contrastOffset * 0.70f)
-            .coerceIn(-0.65f, 0.65f)
-
-        val combinedSat = (state.saturation +
-            state.lutPreset.saturationOffset * 0.75f)
-            .coerceIn(-100f, 100f)
-
-        val rScale = state.lutPreset.redScale.coerceIn(0.4f, 1.8f)
-        val gScale = state.lutPreset.greenScale.coerceIn(0.4f, 1.8f)
-        val bScale = state.lutPreset.blueScale.coerceIn(0.4f, 1.8f)
-
-        val fusedEffect = UpscaleEnhanceGlEffect(
-            sharpness = effectiveSharpness,
-            denoiseDeblock = effectiveDenoise,
-            hdrPopGain = state.hdrPopGain,
-            brightness = combinedBrightness,
-            contrast = combinedContrast,
-            saturationOffset = combinedSat,
-            redScale = rScale,
-            greenScale = gScale,
-            blueScale = bScale
-        )
-        if (!fusedEffect.isNoOp(1, 1)) {
-            effects.add(fusedEffect)
-        }
-
-        if (abs(state.hue) > 1f) {
-            effects.add(
-                HslAdjustment.Builder()
-                    .adjustHue(state.hue)
-                    .build()
-            )
-        }
-
         state.aspectPreset.ratio?.let { ratio ->
             effects.add(
                 Presentation.createForAspectRatio(
@@ -123,6 +79,59 @@ object VideoEffectsFactory {
                     )
                 }
             }
+        }
+
+        val upscaleRatio = if (includeOutputResolution && state.sourceWidth > 0 && state.resolutionPreset.targetWidth != null) {
+            val dstMajor = maxOf(state.resolutionPreset.targetWidth!!, state.resolutionPreset.targetHeight ?: 0)
+            val srcMajor = maxOf(state.sourceWidth, state.sourceHeight).coerceAtLeast(1)
+            (dstMajor.toFloat() / srcMajor.toFloat()).coerceIn(1f, 4.5f)
+        } else {
+            1f
+        }
+        val sampleRadius = when {
+            upscaleRatio >= 2.6f -> 2.1f
+            upscaleRatio >= 1.7f -> 1.45f
+            else -> 1f
+        }
+
+        val combinedBrightness = (state.brightness +
+            state.lutPreset.brightnessOffset * 0.6f)
+            .coerceIn(-0.65f, 0.65f)
+
+        val combinedContrast = (state.contrast * 0.65f +
+            state.lutPreset.contrastOffset * 0.70f)
+            .coerceIn(-0.65f, 0.65f)
+
+        val combinedSat = (state.saturation +
+            state.lutPreset.saturationOffset * 0.75f)
+            .coerceIn(-100f, 100f)
+
+        val rScale = state.lutPreset.redScale.coerceIn(0.4f, 1.8f)
+        val gScale = state.lutPreset.greenScale.coerceIn(0.4f, 1.8f)
+        val bScale = state.lutPreset.blueScale.coerceIn(0.4f, 1.8f)
+
+        val fusedEffect = UpscaleEnhanceGlEffect(
+            sharpness = state.detailSharpness,
+            denoiseDeblock = state.denoiseDeblock,
+            hdrPopGain = state.hdrPopGain,
+            brightness = combinedBrightness,
+            contrast = combinedContrast,
+            saturationOffset = combinedSat,
+            redScale = rScale,
+            greenScale = gScale,
+            blueScale = bScale,
+            detailSampleRadius = sampleRadius
+        )
+        if (!fusedEffect.isNoOp(1, 1)) {
+            effects.add(fusedEffect)
+        }
+
+        if (abs(state.hue) > 1f) {
+            effects.add(
+                HslAdjustment.Builder()
+                    .adjustHue(state.hue)
+                    .build()
+            )
         }
 
         return effects

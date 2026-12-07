@@ -29,7 +29,8 @@ class UpscaleEnhanceGlEffect(
     private val saturationOffset: Float = 0f,
     private val redScale: Float = 1f,
     private val greenScale: Float = 1f,
-    private val blueScale: Float = 1f
+    private val blueScale: Float = 1f,
+    private val detailSampleRadius: Float = 1f
 ) : GlEffect {
 
     override fun toGlShaderProgram(context: Context, useHdr: Boolean): GlShaderProgram {
@@ -43,7 +44,8 @@ class UpscaleEnhanceGlEffect(
             saturationFactor = (1f + saturationOffset / 100f).coerceIn(0f, 2f),
             redScale = redScale.coerceIn(0.4f, 1.8f),
             greenScale = greenScale.coerceIn(0.4f, 1.8f),
-            blueScale = blueScale.coerceIn(0.4f, 1.8f)
+            blueScale = blueScale.coerceIn(0.4f, 1.8f),
+            detailSampleRadius = detailSampleRadius.coerceIn(1f, 2.5f)
         )
     }
 
@@ -71,7 +73,8 @@ private class UpscaleEnhanceShaderProgram(
     private val saturationFactor: Float,
     private val redScale: Float,
     private val greenScale: Float,
-    private val blueScale: Float
+    private val blueScale: Float,
+    private val detailSampleRadius: Float
 ) : BaseGlShaderProgram(useHdr, /* texturePoolCapacity= */ 1) {
 
     private var glProgram: GlProgram? = null
@@ -108,11 +111,14 @@ private class UpscaleEnhanceShaderProgram(
             program.setSamplerTexIdUniform("uTexSampler", inputTexId, 0)
             program.setFloatsUniform(
                 "uTexelSize",
-                floatArrayOf(1f / texWidth.toFloat(), 1f / texHeight.toFloat())
+                floatArrayOf(
+                    detailSampleRadius / texWidth.toFloat(),
+                    detailSampleRadius / texHeight.toFloat()
+                )
             )
             program.setFloatUniform("uEnableDetail", enableDetail)
-            program.setFloatUniform("uSharpness", sharpness * 1.18f)
-            program.setFloatUniform("uDenoise", denoiseDeblock * 0.65f)
+            program.setFloatUniform("uSharpness", sharpness * 1.35f)
+            program.setFloatUniform("uDenoise", denoiseDeblock * 0.55f)
             program.setFloatUniform("uHdrPop", hdrPopGain)
             program.setFloatUniform("uIsHdrInput", if (useHdr) 1f else 0f)
             program.setFloatUniform("uBrightness", brightness)
@@ -162,6 +168,13 @@ private class UpscaleEnhanceShaderProgram(
             uniform vec3 uRgbScale;
             varying highp vec2 vTexSamplingCoord;
 
+            float calcLuma(vec3 c, float isHdr) {
+                vec3 w = (isHdr > 0.5)
+                    ? vec3(0.2627, 0.6780, 0.0593)
+                    : vec3(0.2126, 0.7152, 0.0722);
+                return dot(c, w);
+            }
+
             void main() {
                 vec4 center = texture2D(uTexSampler, vTexSamplingCoord);
                 vec3 rgb = max(center.rgb, vec3(0.0));
@@ -172,50 +185,71 @@ private class UpscaleEnhanceShaderProgram(
                     vec3 e = texture2D(uTexSampler, vTexSamplingCoord + vec2(uTexelSize.x, 0.0)).rgb;
                     vec3 w = texture2D(uTexSampler, vTexSamplingCoord - vec2(uTexelSize.x, 0.0)).rgb;
 
-                    vec3 blur = (n + s + e + w + rgb * 2.0) / 6.0;
-                    vec3 diff = abs(rgb - blur);
-                    float edgeMask = clamp(dot(diff, vec3(0.299, 0.587, 0.114)) * 6.0, 0.0, 1.0);
-                    vec3 denoised = mix(rgb, blur, uDenoise * (1.0 - edgeMask));
+                    float lC = calcLuma(rgb, uIsHdrInput);
+                    float lN = calcLuma(n, uIsHdrInput);
+                    float lS = calcLuma(s, uIsHdrInput);
+                    float lE = calcLuma(e, uIsHdrInput);
+                    float lW = calcLuma(w, uIsHdrInput);
 
-                    vec3 localMin = min(rgb, min(min(n, s), min(e, w)));
-                    vec3 localMax = max(rgb, max(max(n, s), max(e, w)));
-                    vec3 detail = denoised - blur;
-                    rgb = clamp(denoised + detail * uSharpness, localMin - 0.04, localMax + 0.04);
+                    if (uDenoise > 0.01) {
+                        float thresh = 0.045;
+                        float wN = smoothstep(thresh, 0.005, abs(lC - lN));
+                        float wS = smoothstep(thresh, 0.005, abs(lC - lS));
+                        float wE = smoothstep(thresh, 0.005, abs(lC - lE));
+                        float wW = smoothstep(thresh, 0.005, abs(lC - lW));
+                        float wSum = 1.5 + wN + wS + wE + wW;
+                        vec3 smoothed = (rgb * 1.5 + n * wN + s * wS + e * wE + w * wW) / wSum;
+                        rgb = mix(rgb, smoothed, uDenoise);
+                        lC = calcLuma(rgb, uIsHdrInput);
+                    }
+
+                    if (uSharpness > 0.01) {
+                        float minL = min(lC, min(min(lN, lS), min(lE, lW)));
+                        float maxL = max(lC, max(max(lN, lS), max(lE, lW)));
+                        float avgL = (lN + lS + lE + lW) * 0.25;
+                        float localRange = max(maxL - minL, 0.0001);
+                        float casWeight = 1.0 - smoothstep(0.08, 0.55, localRange);
+                        float noiseGate = smoothstep(0.025, 0.09, lC);
+                        float deltaL = (lC - avgL) * uSharpness * (0.65 + 0.55 * casWeight) * noiseGate;
+                        float targetL = clamp(lC + deltaL, max(minL - 0.015, 0.0), maxL + 0.015);
+                        rgb = max(rgb + vec3(targetL - lC), vec3(0.0));
+                    }
                 }
 
-                // HDR+ adaptive tone curve: lifts dark shadows cleanly, preserves highlights, and boosts mid-tone punch
+                // Ratio-preserving HDR+ dynamic tone-mapping: anchors deep blacks at 0, enriches shadow clarity, preserves skin tones & highlight sparkle
                 if (uHdrPop > 0.01) {
-                    float lumaWeights = dot(rgb, vec3(0.2627, 0.6780, 0.0593));
-                    if (uIsHdrInput < 0.5) {
-                        // Smooth toe-preserving shadow lift: boosts dark detail (0.004..0.55) while keeping 0.0 pure black
-                        float shadowBand = smoothstep(0.004, 0.04, lumaWeights) * (1.0 - smoothstep(0.20, 0.58, lumaWeights));
-                        float shadowGain = 1.0 + (0.62 * uHdrPop) * shadowBand;
-                        rgb = rgb * shadowGain + vec3(0.016 * uHdrPop) * shadowBand;
-
-                        // Highlight compression + crisp mid-tone punch
-                        float punch = 1.0 + 0.18 * uHdrPop;
-                        vec3 curved = clamp((rgb - 0.45) * punch + 0.45, 0.0, 1.35);
-                        rgb = curved / (vec3(1.0) + max(curved - 0.82, vec3(0.0)) * (0.48 * uHdrPop));
-                    } else {
-                        // Linear 10-bit HDR10/HLG space: gentle shadow lift + micro-contrast preserving >1.0 peak nits
-                        float hdrShadowBand = (1.0 - smoothstep(0.02, 0.25, lumaWeights));
-                        rgb = rgb * (1.0 + 0.22 * uHdrPop * hdrShadowBand);
-                        rgb = max((rgb - 0.18) * (1.0 + 0.14 * uHdrPop) + 0.18, vec3(0.0));
+                    float luma = calcLuma(rgb, uIsHdrInput);
+                    if (luma > 0.0005) {
+                        float newLuma = luma;
+                        if (uIsHdrInput < 0.5) {
+                            float toeAnchor = smoothstep(0.02, 0.14, luma);
+                            float shadowClarity = toeAnchor * (1.0 - smoothstep(0.28, 0.65, luma));
+                            float lifted = luma + (0.045 * uHdrPop) * shadowClarity * (1.0 - luma);
+                            float sCurve = lifted * lifted * (3.0 - 2.0 * lifted);
+                            newLuma = mix(lifted, sCurve, 0.24 * uHdrPop);
+                            float hiExcess = max(newLuma - 0.90, 0.0);
+                            newLuma = newLuma - hiExcess * (0.20 * uHdrPop);
+                        } else {
+                            float shadowClarity = smoothstep(0.01, 0.08, luma) * (1.0 - smoothstep(0.18, 0.45, luma));
+                            newLuma = luma * (1.0 + 0.14 * uHdrPop * shadowClarity);
+                            newLuma = max((newLuma - 0.18) * (1.0 + 0.12 * uHdrPop) + 0.18, 0.0);
+                        }
+                        rgb *= clamp(newLuma / luma, 0.4, 2.2);
                     }
-                    // Selective vibrance: subtly enriches muted colors while protecting saturated skin/sky
+
                     float maxC = max(rgb.r, max(rgb.g, rgb.b));
                     float minC = min(rgb.r, min(rgb.g, rgb.b));
                     float satAmt = (maxC > 0.001) ? ((maxC - minC) / maxC) : 0.0;
-                    float vibFactor = 1.0 + (uHdrPop * 0.14) * (1.0 - clamp(satAmt * 1.4, 0.0, 1.0));
-                    float vLuma = dot(rgb, vec3(0.2627, 0.6780, 0.0593));
+                    float vibFactor = 1.0 + (uHdrPop * 0.12) * (1.0 - clamp(satAmt * 1.5, 0.0, 1.0));
+                    float vLuma = calcLuma(rgb, uIsHdrInput);
                     rgb = mix(vec3(vLuma), rgb, vibFactor);
                 }
 
                 // Fused brightness + contrast + saturation + RGB white balance
                 float pivot = (uIsHdrInput > 0.5) ? 0.18 : 0.5;
                 rgb = (rgb - pivot) * uContrastFactor + pivot + uBrightness;
-                float luma = dot(rgb, vec3(0.2627, 0.6780, 0.0593));
-                rgb = mix(vec3(luma), rgb, uSaturation);
+                float finalLuma = calcLuma(rgb, uIsHdrInput);
+                rgb = mix(vec3(finalLuma), rgb, uSaturation);
                 rgb *= uRgbScale;
 
                 if (uIsHdrInput < 0.5) {

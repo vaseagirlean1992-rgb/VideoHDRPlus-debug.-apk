@@ -181,9 +181,9 @@ fun VideoExportConfigPanel(
         verticalAlignment = Alignment.CenterVertically
     ) {
         Column(modifier = Modifier.weight(1f)) {
-            Text("Mod Export Rapid (Hardware 2×–4× Viteză)", style = MaterialTheme.typography.titleSmall)
+            Text("Mod Export Rapid (GOP Extins Hardware)", style = MaterialTheme.typography.titleSmall)
             Text(
-                text = "Recomandat pentru filme lungi (1h+): folosește scalare hardware directă fără filtrul shader 5-tap",
+                text = "Folosește interval GOP de 3s pentru viteză mai mare pe filme lungi, păstrând claritatea GPU HDR+",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -222,17 +222,25 @@ fun VideoExportConfigPanel(
                 )
                 TelemetryBadge(label = "Calitate ~$qualityScore%", accentColor = HdrAmber)
             }
+            val gopTxt = if (state.fastTurboExport) "3s GOP" else "2s GOP"
             Text(
                 text = String.format(
                     Locale.US,
                     "Bitrate calculat: %.1f Mbps · Codec %s · %s",
                     effectiveMbps,
                     state.codecPreset.shortTag,
-                    if (state.highEfficiencyVbr) "VBR 3s GOP" else "CBR"
+                    if (state.highEfficiencyVbr) "VBR $gopTxt" else "CBR"
                 ),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
+            if (effectiveMbps < 4.5 && (state.resolutionPreset == VideoResolutionPreset.UHD_4K || state.resolutionPreset == VideoResolutionPreset.QHD_2K)) {
+                Text(
+                    text = "Bitrate redus (${String.format(Locale.US, "%.1f", effectiveMbps)} Mbps) pentru ${state.resolutionPreset.label} — selectează \"Fără limită\" pentru claritate maximă.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = HdrAmber
+                )
+            }
         }
     }
 
@@ -270,7 +278,7 @@ fun VideoExportConfigPanel(
     }
 
     Text("Plafon Bitrate Video (HEVC / 4K)", style = MaterialTheme.typography.titleSmall)
-    val bitrateChoices = (listOf(state.targetBitrateMbps, 6, 10, 16, 24)).distinct().sorted()
+    val bitrateChoices = (listOf(state.targetBitrateMbps, 8, 12, 18, 26)).distinct().sorted()
     FlowRow(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
